@@ -14,6 +14,25 @@ class LauncherStrings {
   static const String openAppInfo = 'app info';
   static const String uninstall = 'uninstall';
 
+  // Dock
+  static const String addToDock = 'add to dock';
+  static const String removeFromDock = 'remove from dock';
+  static const String dockFull = 'dock is full (5 apps max)';
+
+  // Settings
+  static const String settingsTitle = 'settings';
+  static const String drawerModeLabel = 'app drawer style';
+  static const String homePagesLabel = 'home pages';
+  static const String modeGrid = 'grid';
+  static const String modeList = 'list';
+  static const String modeSpotlight = 'spotlight';
+
+  // Suggestions greeting
+  static const String goodMorning = 'good morning';
+  static const String goodAfternoon = 'good afternoon';
+  static const String goodEvening = 'good evening';
+  static const String goodNight = 'good night';
+
   // Errors
   static const String loadError = 'failed to load apps';
   static const String launchError = 'could not open app';

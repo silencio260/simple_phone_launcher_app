@@ -37,3 +37,21 @@ class LauncherToggleFavorite extends LauncherEvent {
   @override
   List<Object?> get props => [packageName];
 }
+
+class LauncherAddToDock extends LauncherEvent {
+  final String packageName;
+
+  const LauncherAddToDock(this.packageName);
+
+  @override
+  List<Object?> get props => [packageName];
+}
+
+class LauncherRemoveFromDock extends LauncherEvent {
+  final String packageName;
+
+  const LauncherRemoveFromDock(this.packageName);
+
+  @override
+  List<Object?> get props => [packageName];
+}

@@ -1,12 +1,17 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
+import 'package:simple_phone_launcher_app/config/routes_manager.dart';
 import 'package:simple_phone_launcher_app/core/utils/app_colors.dart';
+import 'package:simple_phone_launcher_app/features/launcher/domain/entities/app_entity.dart';
 import 'package:simple_phone_launcher_app/features/launcher/presentation/bloc/launcher_bloc/launcher_bloc.dart';
-import 'package:simple_phone_launcher_app/features/launcher/presentation/l10n/launcher_strings.dart';
+import 'package:simple_phone_launcher_app/features/launcher/presentation/bloc/settings_cubit/settings_cubit.dart';
+import 'package:simple_phone_launcher_app/features/launcher/presentation/bloc/settings_cubit/settings_state.dart';
+import 'package:simple_phone_launcher_app/features/launcher/domain/entities/launcher_settings.dart';
 import 'package:simple_phone_launcher_app/features/launcher/presentation/screens/app_drawer_screen.dart';
-import 'package:simple_phone_launcher_app/features/launcher/presentation/widgets/clock_widget.dart';
-import 'package:simple_phone_launcher_app/features/launcher/presentation/widgets/favorite_app_item.dart';
+import 'package:simple_phone_launcher_app/features/launcher/presentation/widgets/dock_widget.dart';
+import 'package:simple_phone_launcher_app/features/launcher/presentation/widgets/home_page_widget.dart';
+import 'package:smooth_page_indicator/smooth_page_indicator.dart';
 
 class HomeScreen extends StatefulWidget {
   const HomeScreen({super.key});
@@ -16,15 +21,20 @@ class HomeScreen extends StatefulWidget {
 }
 
 class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
+  late final PageController _pageController;
+  double? _dragStartY;
+
   @override
   void initState() {
     super.initState();
+    _pageController = PageController();
     WidgetsBinding.instance.addObserver(this);
     context.read<LauncherBloc>().add(const LauncherLoadApps());
   }
 
   @override
   void dispose() {
+    _pageController.dispose();
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
   }
@@ -36,25 +46,54 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     }
   }
 
-  void _openAppDrawer() {
+  void _openDrawer() {
     HapticFeedback.lightImpact();
-    // Reset any prior search when opening drawer
     context.read<LauncherBloc>().add(const LauncherSearchApps(''));
-    showModalBottomSheet(
-      context: context,
-      isScrollControlled: true,
-      backgroundColor: Colors.transparent,
-      builder: (_) => BlocProvider.value(
-        value: context.read<LauncherBloc>(),
-        child: DraggableScrollableSheet(
-          initialChildSize: 0.92,
-          maxChildSize: 1.0,
-          minChildSize: 0.5,
-          expand: false,
-          builder: (_, ctrl) => AppDrawerScreen(scrollController: ctrl),
+    final launcherBloc = context.read<LauncherBloc>();
+    final settingsCubit = context.read<SettingsCubit>();
+    Navigator.of(context).push(
+      _DrawerPageRoute(
+        child: MultiBlocProvider(
+          providers: [
+            BlocProvider.value(value: launcherBloc),
+            BlocProvider.value(value: settingsCubit),
+          ],
+          child: const AppDrawerScreen(),
         ),
       ),
     );
+  }
+
+  void _openSpotlight() {
+    HapticFeedback.lightImpact();
+    context.read<LauncherBloc>().add(const LauncherSearchApps(''));
+    final launcherBloc = context.read<LauncherBloc>();
+    final settingsCubit = context.read<SettingsCubit>();
+    Navigator.of(context).push(
+      _DrawerPageRoute(
+        child: MultiBlocProvider(
+          providers: [
+            BlocProvider.value(value: launcherBloc),
+            BlocProvider.value(value: settingsCubit),
+          ],
+          child: const AppDrawerScreen(forceSpotlight: true),
+        ),
+      ),
+    );
+  }
+
+  void _onSettingsChanged(SettingsState state) {
+    final maxPage = state.settings.homePageCount - 1;
+    if (_pageController.hasClients) {
+      final currentPage = _pageController.page?.round() ?? 0;
+      if (currentPage > maxPage) {
+        _pageController.animateToPage(
+          maxPage,
+          duration: const Duration(milliseconds: 300),
+          curve: Curves.easeOut,
+        );
+      }
+    }
   }
 
   @override
@@ -62,29 +101,117 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     return PopScope(
       canPop: false,
       onPopInvokedWithResult: (_, __) {},
-      child: Scaffold(
-        backgroundColor: AppColors.background,
-        body: GestureDetector(
-          onVerticalDragEnd: (details) {
-            if ((details.primaryVelocity ?? 0) < -200) {
-              _openAppDrawer();
-            }
-          },
-          child: SafeArea(
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 32),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  const SizedBox(height: 48),
-                  const ClockWidget(),
-                  const Spacer(),
-                  _FavoriteAppsList(),
-                  const SizedBox(height: 24),
-                  _SwipeUpHint(onTap: _openAppDrawer),
-                  const SizedBox(height: 32),
-                ],
-              ),
+      child: BlocListener<SettingsCubit, SettingsState>(
+        listener: (_, state) => _onSettingsChanged(state),
+        child: Scaffold(
+          backgroundColor: Colors.transparent,
+          body: GestureDetector(
+            onVerticalDragStart: (details) {
+              _dragStartY = details.globalPosition.dy;
+            },
+            onVerticalDragEnd: (details) {
+              final velocity = details.primaryVelocity ?? 0;
+              final startY = _dragStartY ?? 0;
+              final drawerMode =
+                  context.read<SettingsCubit>().state.settings.drawerMode;
+
+              if (velocity < -300) {
+                _openDrawer();
+              } else if (velocity > 300 &&
+                  startY > 100 &&
+                  drawerMode == DrawerMode.spotlight) {
+                _openSpotlight();
+              }
+            },
+            onLongPress: () =>
+                Navigator.pushNamed(context, Routes.settings),
+            child: Stack(
+              children: [
+                // Background gradient
+                const Positioned.fill(
+                  child: DecoratedBox(
+                    decoration: BoxDecoration(
+                      gradient: LinearGradient(
+                        begin: Alignment.topCenter,
+                        end: Alignment.bottomCenter,
+                        colors: [AppColors.gradientTop, AppColors.gradientBottom],
+                      ),
+                    ),
+                  ),
+                ),
+
+                // Home pages
+                BlocBuilder<SettingsCubit, SettingsState>(
+                  builder: (context, settingsState) {
+                    final pageCount = settingsState.settings.homePageCount;
+                    return PageView.builder(
+                      controller: _pageController,
+                      itemCount: pageCount,
+                      itemBuilder: (_, index) => index == 0
+                          ? const HomePageWidget()
+                          : const SizedBox.shrink(),
+                    );
+                  },
+                ),
+
+                // Page indicator (only show when > 1 page)
+                BlocBuilder<SettingsCubit, SettingsState>(
+                  builder: (context, settingsState) {
+                    final pageCount = settingsState.settings.homePageCount;
+                    if (pageCount <= 1) return const SizedBox.shrink();
+                    return Positioned(
+                      top: MediaQuery.of(context).padding.top + 8,
+                      left: 0,
+                      right: 0,
+                      child: Center(
+                        child: SmoothPageIndicator(
+                          controller: _pageController,
+                          count: pageCount,
+                          effect: const WormEffect(
+                            dotColor: Colors.white24,
+                            activeDotColor: Colors.white,
+                            dotHeight: 6,
+                            dotWidth: 6,
+                            spacing: 6,
+                          ),
+                        ),
+                      ),
+                    );
+                  },
+                ),
+
+                // Floating dock
+                BlocBuilder<LauncherBloc, LauncherState>(
+                  builder: (context, launcherState) {
+                    final List<AppEntity> dockApps = [];
+                    bool dockFull = false;
+
+                    if (launcherState is LauncherLoaded) {
+                      final packageSet = launcherState.allApps
+                          .map((a) => a.packageName)
+                          .toSet();
+                      for (final pkg in launcherState.dockPackageNames) {
+                        if (packageSet.contains(pkg)) {
+                          dockApps.add(launcherState.allApps
+                              .firstWhere((a) => a.packageName == pkg));
+                        }
+                      }
+                      dockFull = launcherState.dockPackageNames.length >= 5;
+                    }
+
+                    return Positioned(
+                      bottom: MediaQuery.of(context).padding.bottom + 16,
+                      left: 20,
+                      right: 20,
+                      child: DockWidget(
+                        dockApps: dockApps,
+                        dockFull: dockFull,
+                        onDrawerOpen: _openDrawer,
+                      ),
+                    );
+                  },
+                ),
+              ],
             ),
           ),
         ),
@@ -93,74 +220,21 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   }
 }
 
-class _FavoriteAppsList extends StatelessWidget {
-  @override
-  Widget build(BuildContext context) {
-    return BlocBuilder<LauncherBloc, LauncherState>(
-      builder: (context, state) {
-        if (state is! LauncherLoaded) return const SizedBox.shrink();
-
-        final favorites = state.allApps
-            .where((app) =>
-                state.favoritePackageNames.contains(app.packageName))
-            .toList();
-
-        if (favorites.isEmpty) {
-          return Opacity(
-            opacity: 0.35,
-            child: Text(
-              LauncherStrings.longPressHint,
-              style: const TextStyle(
-                color: AppColors.secondary,
-                fontSize: 13,
-                fontWeight: FontWeight.w300,
-              ),
+class _DrawerPageRoute extends PageRouteBuilder {
+  _DrawerPageRoute({required Widget child})
+      : super(
+          opaque: false,
+          barrierDismissible: true,
+          barrierColor: Colors.black54,
+          pageBuilder: (_, __, ___) => child,
+          transitionsBuilder: (_, animation, __, child) => SlideTransition(
+            position: Tween(
+              begin: const Offset(0, 1),
+              end: Offset.zero,
+            ).animate(
+              CurvedAnimation(parent: animation, curve: Curves.elasticOut),
             ),
-          );
-        }
-
-        return Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: favorites
-              .map((app) => FavoriteAppItem(app: app))
-              .toList(),
+            child: child,
+          ),
         );
-      },
-    );
-  }
-}
-
-class _SwipeUpHint extends StatelessWidget {
-  final VoidCallback onTap;
-
-  const _SwipeUpHint({required this.onTap});
-
-  @override
-  Widget build(BuildContext context) {
-    return GestureDetector(
-      onTap: onTap,
-      child: const Opacity(
-        opacity: 0.35,
-        child: Column(
-          children: [
-            Icon(
-              Icons.keyboard_arrow_up_rounded,
-              color: AppColors.secondary,
-              size: 22,
-            ),
-            SizedBox(height: 2),
-            Text(
-              LauncherStrings.swipeUpHint,
-              style: TextStyle(
-                color: AppColors.secondary,
-                fontSize: 13,
-                fontWeight: FontWeight.w300,
-                letterSpacing: 0.5,
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
 }

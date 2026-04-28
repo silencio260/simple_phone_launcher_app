@@ -22,26 +22,30 @@ class LauncherLoaded extends LauncherState {
   final List<AppEntity> allApps;
   final List<AppEntity> filteredApps;
   final List<String> favoritePackageNames;
+  final List<String> dockPackageNames;
 
   const LauncherLoaded({
     required this.allApps,
     required this.filteredApps,
     required this.favoritePackageNames,
+    this.dockPackageNames = const [],
   });
 
   LauncherLoaded copyWith({
     List<AppEntity>? allApps,
     List<AppEntity>? filteredApps,
     List<String>? favoritePackageNames,
+    List<String>? dockPackageNames,
   }) =>
       LauncherLoaded(
         allApps: allApps ?? this.allApps,
         filteredApps: filteredApps ?? this.filteredApps,
         favoritePackageNames: favoritePackageNames ?? this.favoritePackageNames,
+        dockPackageNames: dockPackageNames ?? this.dockPackageNames,
       );
 
   @override
-  List<Object?> get props => [allApps, filteredApps, favoritePackageNames];
+  List<Object?> get props => [allApps, filteredApps, favoritePackageNames, dockPackageNames];
 }
 
 class LauncherFailure extends LauncherState {

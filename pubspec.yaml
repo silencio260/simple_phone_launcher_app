@@ -52,6 +52,12 @@ dependencies:
   # Date/time formatting
   intl: ^0.20.0
 
+  # Animations
+  flutter_animate: ^4.5.0
+
+  # Page indicator
+  smooth_page_indicator: ^1.2.0
+
 dev_dependencies:
   flutter_test:
     sdk: flutter
