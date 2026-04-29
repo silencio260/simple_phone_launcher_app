@@ -1,6 +1,8 @@
 import 'package:simple_phone_launcher_app/container_injector.dart';
 import 'package:simple_phone_launcher_app/features/launcher/data/datasources/local/launcher_local_data_source.dart';
 import 'package:simple_phone_launcher_app/features/launcher/data/datasources/local/settings_local_data_source.dart';
+import 'package:simple_phone_launcher_app/features/launcher/data/datasources/local/notification_data_source.dart';
+import 'package:simple_phone_launcher_app/features/launcher/data/datasources/local/wallpaper_data_source.dart';
 import 'package:simple_phone_launcher_app/features/launcher/data/repositories/launcher_repo.dart';
 import 'package:simple_phone_launcher_app/features/launcher/data/repositories/launcher_settings_repo.dart';
 import 'package:simple_phone_launcher_app/features/launcher/domain/repositories/launcher_base_repo.dart';
@@ -24,6 +26,14 @@ void initLauncher() {
 
   sl.registerLazySingleton<SettingsBaseLocalDataSource>(
     () => SettingsLocalDataSource(prefs: sl()),
+  );
+
+  sl.registerLazySingleton<WallpaperDataSource>(
+    () => WallpaperDataSource(),
+  );
+
+  sl.registerLazySingleton<NotificationDataSource>(
+    () => NotificationDataSource(),
   );
 
   // Repositories
@@ -85,6 +95,7 @@ void initLauncher() {
       toggleFavoriteUseCase: sl(),
       getDockAppsUseCase: sl(),
       saveDockAppsUseCase: sl(),
+      settingsDataSource: sl(),
     ),
   );
 }

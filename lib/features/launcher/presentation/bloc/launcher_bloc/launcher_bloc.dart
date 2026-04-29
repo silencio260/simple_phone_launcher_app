@@ -1,6 +1,7 @@
 import 'package:equatable/equatable.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:simple_phone_launcher_app/core/usecase/base_usecase.dart';
+import 'package:simple_phone_launcher_app/features/launcher/data/datasources/local/settings_local_data_source.dart';
 import 'package:simple_phone_launcher_app/features/launcher/domain/entities/app_entity.dart';
 import 'package:simple_phone_launcher_app/features/launcher/domain/usecases/get_dock_apps_usecase.dart';
 import 'package:simple_phone_launcher_app/features/launcher/domain/usecases/get_favorite_apps_usecase.dart';
@@ -19,6 +20,7 @@ class LauncherBloc extends Bloc<LauncherEvent, LauncherState> {
   final ToggleFavoriteUseCase toggleFavoriteUseCase;
   final GetDockAppsUseCase getDockAppsUseCase;
   final SaveDockAppsUseCase saveDockAppsUseCase;
+  final SettingsBaseLocalDataSource settingsDataSource;
 
   static const int _maxDockSlots = 5;
 
@@ -29,6 +31,7 @@ class LauncherBloc extends Bloc<LauncherEvent, LauncherState> {
     required this.toggleFavoriteUseCase,
     required this.getDockAppsUseCase,
     required this.saveDockAppsUseCase,
+    required this.settingsDataSource,
   }) : super(const LauncherInitial()) {
     on<LauncherLoadApps>(_onLoadApps);
     on<LauncherSearchApps>(_onSearchApps);
@@ -36,6 +39,7 @@ class LauncherBloc extends Bloc<LauncherEvent, LauncherState> {
     on<LauncherToggleFavorite>(_onToggleFavorite);
     on<LauncherAddToDock>(_onAddToDock);
     on<LauncherRemoveFromDock>(_onRemoveFromDock);
+    on<LauncherToggleIosHidden>(_onToggleIosHidden);
   }
 
   Future<void> _onLoadApps(
@@ -48,11 +52,13 @@ class LauncherBloc extends Bloc<LauncherEvent, LauncherState> {
       getInstalledAppsUseCase(const NoParams()),
       getFavoriteAppsUseCase(const NoParams()),
       getDockAppsUseCase(const NoParams()),
+      settingsDataSource.getIosHiddenPackages(),
     ]);
 
     final appsResult = results[0] as dynamic;
     final favResult = results[1] as dynamic;
     final dockResult = results[2] as dynamic;
+    final hiddenPackages = results[3] as List<String>;
 
     List<AppEntity>? apps;
     List<String>? favorites;
@@ -83,6 +89,7 @@ class LauncherBloc extends Bloc<LauncherEvent, LauncherState> {
       filteredApps: apps!,
       favoritePackageNames: favorites!,
       dockPackageNames: dockApps!,
+      iosHiddenPackages: hiddenPackages,
     ));
   }
 
@@ -152,5 +159,23 @@ class LauncherBloc extends Bloc<LauncherEvent, LauncherState> {
         .toList();
     await saveDockAppsUseCase(updated);
     emit(current.copyWith(dockPackageNames: updated));
+  }
+
+  Future<void> _onToggleIosHidden(
+    LauncherToggleIosHidden event,
+    Emitter<LauncherState> emit,
+  ) async {
+    final current = state;
+    if (current is! LauncherLoaded) return;
+
+    final hidden = List<String>.from(current.iosHiddenPackages);
+    if (hidden.contains(event.packageName)) {
+      hidden.remove(event.packageName);
+    } else {
+      hidden.add(event.packageName);
+    }
+
+    await settingsDataSource.saveIosHiddenPackages(hidden);
+    emit(current.copyWith(iosHiddenPackages: hidden));
   }
 }

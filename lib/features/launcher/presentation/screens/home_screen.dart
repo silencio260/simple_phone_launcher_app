@@ -1,16 +1,18 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_animate/flutter_animate.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:simple_phone_launcher_app/config/routes_manager.dart';
-import 'package:simple_phone_launcher_app/core/utils/app_colors.dart';
 import 'package:simple_phone_launcher_app/features/launcher/domain/entities/app_entity.dart';
 import 'package:simple_phone_launcher_app/features/launcher/presentation/bloc/launcher_bloc/launcher_bloc.dart';
 import 'package:simple_phone_launcher_app/features/launcher/presentation/bloc/settings_cubit/settings_cubit.dart';
 import 'package:simple_phone_launcher_app/features/launcher/presentation/bloc/settings_cubit/settings_state.dart';
 import 'package:simple_phone_launcher_app/features/launcher/domain/entities/launcher_settings.dart';
 import 'package:simple_phone_launcher_app/features/launcher/presentation/screens/app_drawer_screen.dart';
+import 'package:simple_phone_launcher_app/features/launcher/presentation/screens/ios_home_screen.dart';
 import 'package:simple_phone_launcher_app/features/launcher/presentation/widgets/dock_widget.dart';
 import 'package:simple_phone_launcher_app/features/launcher/presentation/widgets/home_page_widget.dart';
+import 'package:simple_phone_launcher_app/features/launcher/presentation/widgets/launcher_background.dart';
 import 'package:smooth_page_indicator/smooth_page_indicator.dart';
 
 class HomeScreen extends StatefulWidget {
@@ -98,64 +100,104 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
   @override
   Widget build(BuildContext context) {
+    return BlocBuilder<SettingsCubit, SettingsState>(
+      buildWhen: (prev, curr) => prev.settings.iosMode != curr.settings.iosMode,
+      builder: (context, settingsState) {
+        if (settingsState.settings.iosMode) {
+          return const IosHomeScreen();
+        }
+        return _AndroidHomeScreen(
+          pageController: _pageController,
+          onOpenDrawer: _openDrawer,
+          onOpenSpotlight: _openSpotlight,
+          onSettingsChanged: _onSettingsChanged,
+          dragStartY: (y) => _dragStartY = y,
+          getDragStartY: () => _dragStartY,
+        );
+      },
+    );
+  }
+}
+
+class _AndroidHomeScreen extends StatelessWidget {
+  final PageController pageController;
+  final VoidCallback onOpenDrawer;
+  final VoidCallback onOpenSpotlight;
+  final ValueChanged<SettingsState> onSettingsChanged;
+  final ValueChanged<double> dragStartY;
+  final double? Function() getDragStartY;
+
+  const _AndroidHomeScreen({
+    required this.pageController,
+    required this.onOpenDrawer,
+    required this.onOpenSpotlight,
+    required this.onSettingsChanged,
+    required this.dragStartY,
+    required this.getDragStartY,
+  });
+
+  @override
+  Widget build(BuildContext context) {
     return PopScope(
       canPop: false,
       onPopInvokedWithResult: (_, __) {},
       child: BlocListener<SettingsCubit, SettingsState>(
-        listener: (_, state) => _onSettingsChanged(state),
+        listener: (_, state) => onSettingsChanged(state),
         child: Scaffold(
           backgroundColor: Colors.transparent,
           body: GestureDetector(
             onVerticalDragStart: (details) {
-              _dragStartY = details.globalPosition.dy;
+              dragStartY(details.globalPosition.dy);
             },
             onVerticalDragEnd: (details) {
               final velocity = details.primaryVelocity ?? 0;
-              final startY = _dragStartY ?? 0;
+              final startY = getDragStartY() ?? 0;
               final drawerMode =
                   context.read<SettingsCubit>().state.settings.drawerMode;
 
               if (velocity < -300) {
-                _openDrawer();
+                onOpenDrawer();
               } else if (velocity > 300 &&
                   startY > 100 &&
                   drawerMode == DrawerMode.spotlight) {
-                _openSpotlight();
+                onOpenSpotlight();
               }
             },
             onLongPress: () =>
                 Navigator.pushNamed(context, Routes.settings),
             child: Stack(
               children: [
-                // Background gradient
-                const Positioned.fill(
-                  child: DecoratedBox(
-                    decoration: BoxDecoration(
-                      gradient: LinearGradient(
-                        begin: Alignment.topCenter,
-                        end: Alignment.bottomCenter,
-                        colors: [AppColors.gradientTop, AppColors.gradientBottom],
-                      ),
-                    ),
-                  ),
-                ),
+                // Dynamic background
+                const Positioned.fill(child: LauncherBackground()),
 
-                // Home pages
+                // Home pages with card animation
                 BlocBuilder<SettingsCubit, SettingsState>(
+                  buildWhen: (p, c) =>
+                      p.settings.homePageCount != c.settings.homePageCount,
                   builder: (context, settingsState) {
                     final pageCount = settingsState.settings.homePageCount;
                     return PageView.builder(
-                      controller: _pageController,
+                      controller: pageController,
                       itemCount: pageCount,
                       itemBuilder: (_, index) => index == 0
                           ? const HomePageWidget()
+                              .animate()
+                              .fadeIn(duration: 400.ms)
+                              .slideY(
+                                begin: 0.04,
+                                end: 0,
+                                duration: 400.ms,
+                                curve: Curves.easeOut,
+                              )
                           : const SizedBox.shrink(),
                     );
                   },
                 ),
 
-                // Page indicator (only show when > 1 page)
+                // Page indicator
                 BlocBuilder<SettingsCubit, SettingsState>(
+                  buildWhen: (p, c) =>
+                      p.settings.homePageCount != c.settings.homePageCount,
                   builder: (context, settingsState) {
                     final pageCount = settingsState.settings.homePageCount;
                     if (pageCount <= 1) return const SizedBox.shrink();
@@ -165,7 +207,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                       right: 0,
                       child: Center(
                         child: SmoothPageIndicator(
-                          controller: _pageController,
+                          controller: pageController,
                           count: pageCount,
                           effect: const WormEffect(
                             dotColor: Colors.white24,
@@ -206,7 +248,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                       child: DockWidget(
                         dockApps: dockApps,
                         dockFull: dockFull,
-                        onDrawerOpen: _openDrawer,
+                        onDrawerOpen: onOpenDrawer,
                       ),
                     );
                   },

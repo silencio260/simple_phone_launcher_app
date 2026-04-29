@@ -63,10 +63,16 @@ class SettingsScreen extends StatelessWidget {
                 bottom: 32,
               ),
               children: [
+                _SectionHeader(label: 'ANDROID MODE'),
+                const SizedBox(height: 8),
+                _BackgroundStyleSection(current: state.settings.backgroundStyle),
+                const SizedBox(height: 12),
                 _DrawerModeSection(currentMode: state.settings.drawerMode),
-                const SizedBox(height: 16),
+                const SizedBox(height: 12),
                 _HomePagesSection(count: state.settings.homePageCount),
-                const SizedBox(height: 16),
+                const SizedBox(height: 24),
+                _SectionHeader(label: 'IOS MODE'),
+                const SizedBox(height: 8),
                 _IosModeSection(enabled: state.settings.iosMode),
               ],
             );
@@ -357,6 +363,116 @@ class _ControlButton extends StatelessWidget {
           size: 16,
           color: enabled ? AppColors.primary : AppColors.secondary,
         ),
+      ),
+    );
+  }
+}
+
+class _SectionHeader extends StatelessWidget {
+  final String label;
+
+  const _SectionHeader({required this.label});
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.only(left: 4, bottom: 2),
+      child: Text(
+        label,
+        style: const TextStyle(
+          color: AppColors.secondary,
+          fontSize: 11,
+          fontWeight: FontWeight.w600,
+          letterSpacing: 1.2,
+        ),
+      ),
+    );
+  }
+}
+
+class _BackgroundStyleSection extends StatelessWidget {
+  final BackgroundStyle current;
+
+  const _BackgroundStyleSection({required this.current});
+
+  static const _options = [
+    (BackgroundStyle.amoledGlow, Icons.auto_awesome_rounded, 'AMOLED Glow'),
+    (BackgroundStyle.glassmorphism, Icons.blur_on_rounded, 'Glassmorphism'),
+    (BackgroundStyle.wallpaper, Icons.wallpaper_rounded, 'Wallpaper'),
+    (BackgroundStyle.solidDark, Icons.circle_rounded, 'Solid Dark'),
+  ];
+
+  @override
+  Widget build(BuildContext context) {
+    return GlassCard(
+      padding: const EdgeInsets.all(20),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Text(
+            'BACKGROUND STYLE',
+            style: TextStyle(
+              color: AppColors.secondary,
+              fontSize: 12,
+              fontWeight: FontWeight.w500,
+              letterSpacing: 0.8,
+            ),
+          ),
+          const SizedBox(height: 16),
+          Row(
+            children: _options.map((opt) {
+              final (style, icon, label) = opt;
+              final selected = current == style;
+              return Expanded(
+                child: GestureDetector(
+                  onTap: () => context
+                      .read<SettingsCubit>()
+                      .setBackgroundStyle(style),
+                  child: AnimatedContainer(
+                    duration: const Duration(milliseconds: 200),
+                    margin: const EdgeInsets.only(right: 6),
+                    padding: const EdgeInsets.symmetric(vertical: 12),
+                    decoration: BoxDecoration(
+                      color: selected
+                          ? AppColors.accent.withValues(alpha: 0.2)
+                          : Colors.white.withValues(alpha: 0.04),
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(
+                        color: selected
+                            ? AppColors.accent.withValues(alpha: 0.6)
+                            : Colors.white.withValues(alpha: 0.08),
+                        width: 1,
+                      ),
+                    ),
+                    child: Column(
+                      children: [
+                        Icon(
+                          icon,
+                          color: selected
+                              ? AppColors.accent
+                              : AppColors.secondary,
+                          size: 20,
+                        ),
+                        const SizedBox(height: 6),
+                        Text(
+                          label,
+                          textAlign: TextAlign.center,
+                          style: TextStyle(
+                            fontSize: 9,
+                            fontWeight: FontWeight.w400,
+                            color: selected
+                                ? AppColors.accent
+                                : AppColors.secondary,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              );
+            }).toList(),
+          ),
+        ],
       ),
     );
   }

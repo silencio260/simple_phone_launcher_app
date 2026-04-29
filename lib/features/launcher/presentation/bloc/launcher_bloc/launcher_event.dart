@@ -55,3 +55,12 @@ class LauncherRemoveFromDock extends LauncherEvent {
   @override
   List<Object?> get props => [packageName];
 }
+
+class LauncherToggleIosHidden extends LauncherEvent {
+  final String packageName;
+
+  const LauncherToggleIosHidden(this.packageName);
+
+  @override
+  List<Object?> get props => [packageName];
+}

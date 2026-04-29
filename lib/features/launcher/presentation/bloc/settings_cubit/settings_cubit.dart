@@ -40,4 +40,10 @@ class SettingsCubit extends Cubit<SettingsState> {
     emit(state.copyWith(settings: updated));
     await saveSettingsUseCase(updated);
   }
+
+  Future<void> setBackgroundStyle(BackgroundStyle style) async {
+    final updated = state.settings.copyWith(backgroundStyle: style);
+    emit(state.copyWith(settings: updated));
+    await saveSettingsUseCase(updated);
+  }
 }
