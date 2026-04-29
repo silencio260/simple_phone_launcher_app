@@ -33,6 +33,10 @@ class LauncherStrings {
   static const String goodEvening = 'good evening';
   static const String goodNight = 'good night';
 
+  // iOS mode
+  static const String iosModeLabel = 'ios style icons';
+  static const String iosModeDescription = 'round icons, ios-like appearance';
+
   // Errors
   static const String loadError = 'failed to load apps';
   static const String launchError = 'could not open app';

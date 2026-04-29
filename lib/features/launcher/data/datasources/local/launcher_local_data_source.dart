@@ -1,4 +1,3 @@
-import 'package:flutter/services.dart';
 import 'package:installed_apps/app_info.dart';
 import 'package:installed_apps/installed_apps.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -21,16 +20,12 @@ class LauncherLocalDataSource implements LauncherBaseLocalDataSource {
   @override
   Future<List<AppInfoModel>> getInstalledApps() async {
     final List<AppInfo> apps =
-        await InstalledApps.getInstalledApps(false, true);
+        await InstalledApps.getInstalledApps(false, false);
     final models = apps.map((app) {
-      Uint8List? iconBytes;
-      try {
-        iconBytes = app.icon;
-      } catch (_) {}
       return AppInfoModel.fromInstalledApp(
         name: app.name,
         packageName: app.packageName,
-        icon: iconBytes,
+        icon: null,
       );
     }).toList();
     models.sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));

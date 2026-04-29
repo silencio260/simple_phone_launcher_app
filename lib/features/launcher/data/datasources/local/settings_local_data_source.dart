@@ -11,6 +11,7 @@ abstract class SettingsBaseLocalDataSource {
 class SettingsLocalDataSource implements SettingsBaseLocalDataSource {
   static const _drawerModeKey = 'launcher_settings_drawer_mode';
   static const _homePagesKey = 'launcher_settings_home_pages';
+  static const _iosModeKey = 'launcher_settings_ios_mode';
   static const _dockAppsKey = 'dock_apps';
 
   final SharedPreferences prefs;
@@ -20,9 +21,11 @@ class SettingsLocalDataSource implements SettingsBaseLocalDataSource {
   Future<LauncherSettings> getSettings() async {
     final modeIndex = prefs.getInt(_drawerModeKey) ?? 0;
     final pageCount = prefs.getInt(_homePagesKey) ?? 1;
+    final iosMode = prefs.getBool(_iosModeKey) ?? false;
     return LauncherSettings(
       drawerMode: DrawerMode.values[modeIndex.clamp(0, DrawerMode.values.length - 1)],
       homePageCount: pageCount.clamp(1, 5),
+      iosMode: iosMode,
     );
   }
 
@@ -30,6 +33,7 @@ class SettingsLocalDataSource implements SettingsBaseLocalDataSource {
   Future<void> saveSettings(LauncherSettings settings) async {
     await prefs.setInt(_drawerModeKey, settings.drawerMode.index);
     await prefs.setInt(_homePagesKey, settings.homePageCount);
+    await prefs.setBool(_iosModeKey, settings.iosMode);
   }
 
   @override

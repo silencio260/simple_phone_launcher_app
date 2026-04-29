@@ -34,4 +34,10 @@ class SettingsCubit extends Cubit<SettingsState> {
     emit(state.copyWith(settings: updated));
     await saveSettingsUseCase(updated);
   }
+
+  Future<void> setIosMode(bool value) async {
+    final updated = state.settings.copyWith(iosMode: value);
+    emit(state.copyWith(settings: updated));
+    await saveSettingsUseCase(updated);
+  }
 }

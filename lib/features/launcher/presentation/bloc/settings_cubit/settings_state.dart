@@ -17,5 +17,5 @@ class SettingsState extends Equatable {
       );
 
   @override
-  List<Object?> get props => [settings.drawerMode, settings.homePageCount, isLoading];
+  List<Object?> get props => [settings.drawerMode, settings.homePageCount, settings.iosMode, isLoading];
 }
