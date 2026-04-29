@@ -66,6 +66,8 @@ class SettingsScreen extends StatelessWidget {
                 _DrawerModeSection(currentMode: state.settings.drawerMode),
                 const SizedBox(height: 16),
                 _HomePagesSection(count: state.settings.homePageCount),
+                const SizedBox(height: 16),
+                _IosModeSection(enabled: state.settings.iosMode),
               ],
             );
           },
@@ -232,6 +234,53 @@ class _HomePagesSection extends StatelessWidget {
                 context.read<SettingsCubit>().setHomePageCount(count - 1),
             onIncrement: () =>
                 context.read<SettingsCubit>().setHomePageCount(count + 1),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _IosModeSection extends StatelessWidget {
+  final bool enabled;
+
+  const _IosModeSection({required this.enabled});
+
+  @override
+  Widget build(BuildContext context) {
+    return GlassCard(
+      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 4),
+      child: Row(
+        children: [
+          const Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  LauncherStrings.iosModeLabel,
+                  style: TextStyle(
+                    color: AppColors.secondary,
+                    fontSize: 12,
+                    fontWeight: FontWeight.w500,
+                    letterSpacing: 0.8,
+                  ),
+                ),
+                SizedBox(height: 4),
+                Text(
+                  LauncherStrings.iosModeDescription,
+                  style: TextStyle(
+                    color: AppColors.secondary,
+                    fontSize: 11,
+                    fontWeight: FontWeight.w300,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          Switch(
+            value: enabled,
+            onChanged: (v) => context.read<SettingsCubit>().setIosMode(v),
+            activeThumbColor: AppColors.accent,
           ),
         ],
       ),

@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_animate/flutter_animate.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:installed_apps/installed_apps.dart';
+import 'package:simple_phone_launcher_app/config/routes_manager.dart';
 import 'package:simple_phone_launcher_app/core/utils/app_colors.dart';
 import 'package:simple_phone_launcher_app/features/launcher/domain/entities/app_entity.dart';
 import 'package:simple_phone_launcher_app/features/launcher/domain/entities/launcher_settings.dart';
@@ -148,7 +149,6 @@ class _ModeToggleRow extends StatelessWidget {
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
       child: Row(
-        mainAxisAlignment: MainAxisAlignment.center,
         children: [
           _ModeChip(
             icon: Icons.grid_view_rounded,
@@ -173,6 +173,19 @@ class _ModeToggleRow extends StatelessWidget {
             onTap: () => context
                 .read<SettingsCubit>()
                 .setDrawerMode(DrawerMode.spotlight),
+          ),
+          const Spacer(),
+          GestureDetector(
+            onTap: () => Navigator.pushNamed(context, Routes.settings),
+            child: GlassCard(
+              borderRadius: 20,
+              padding: const EdgeInsets.all(8),
+              child: const Icon(
+                Icons.settings_rounded,
+                size: 18,
+                color: AppColors.secondary,
+              ),
+            ),
           ),
         ],
       ),

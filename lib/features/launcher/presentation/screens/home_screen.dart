@@ -223,9 +223,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 class _DrawerPageRoute extends PageRouteBuilder {
   _DrawerPageRoute({required Widget child})
       : super(
-          opaque: false,
+          opaque: true,
           barrierDismissible: true,
-          barrierColor: Colors.black54,
+          barrierColor: Colors.black.withValues(alpha: 0.6),
           pageBuilder: (_, __, ___) => child,
           transitionsBuilder: (_, animation, __, child) => SlideTransition(
             position: Tween(

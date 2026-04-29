@@ -20,7 +20,7 @@ class LauncherLocalDataSource implements LauncherBaseLocalDataSource {
   @override
   Future<List<AppInfoModel>> getInstalledApps() async {
     final List<AppInfo> apps =
-        await InstalledApps.getInstalledApps(false, false);
+        await InstalledApps.getInstalledApps(true, false);
     final models = apps.map((app) {
       return AppInfoModel.fromInstalledApp(
         name: app.name,
