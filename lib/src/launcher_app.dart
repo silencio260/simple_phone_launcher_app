@@ -511,8 +511,8 @@ class _LauncherHomePageState extends State<LauncherHomePage>
                   icon: isPinned ? Icons.push_pin_outlined : Icons.push_pin,
                   title:
                       isPinned
-                          ? 'Remove from home pages'
-                          : 'Add to current page',
+                          ? 'Remove from Home screen'
+                          : 'Add to Home screen',
                   onTap: () async {
                     Navigator.pop(context);
                     await _togglePinned(app);
@@ -545,21 +545,35 @@ class _LauncherHomePageState extends State<LauncherHomePage>
   Future<void> _openDrawer() async {
     _exitEditMode();
     await Navigator.of(context).push<void>(
-      MaterialPageRoute(
+      PageRouteBuilder<void>(
         fullscreenDialog: true,
-        builder:
-            (context) => _AppDrawerPage(
+        transitionDuration: const Duration(milliseconds: 380),
+        reverseTransitionDuration: const Duration(milliseconds: 280),
+        pageBuilder:
+            (_, __, ___) => _AppDrawerPage(
               apps: _apps,
               settings: _settings,
               mode: _settings.mode,
               theme: _modeTheme,
               systemWallpaper: _systemWallpaper,
-              isPinned: (app) => _pinnedPackages.contains(app.packageName),
               launchApp: _launchApp,
               openAppActions: _openAppActions,
-              addToHome: _addAppToFirstEmptySlot,
               openCustomizer: _openCustomizer,
             ),
+        transitionsBuilder: (_, animation, __, child) {
+          final curved = CurvedAnimation(
+            parent: animation,
+            curve: Curves.easeOutCubic,
+            reverseCurve: Curves.easeInCubic,
+          );
+          return SlideTransition(
+            position: Tween<Offset>(
+              begin: const Offset(0, 1),
+              end: Offset.zero,
+            ).animate(curved),
+            child: child,
+          );
+        },
       ),
     );
   }
@@ -1564,11 +1578,21 @@ class _DockContainer extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 16),
       decoration: BoxDecoration(
-        color: Colors.white.withValues(alpha: 0.08),
-        borderRadius: BorderRadius.circular(28),
-        border: Border.all(color: Colors.white.withValues(alpha: 0.08)),
+        color: Colors.white.withValues(alpha: 0.12),
+        borderRadius: BorderRadius.circular(32),
+        border: Border.all(
+          color: Colors.white.withValues(alpha: 0.10),
+          width: 0.5,
+        ),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withValues(alpha: 0.22),
+            blurRadius: 20,
+            offset: const Offset(0, 8),
+          ),
+        ],
       ),
       child: child,
     );
@@ -1864,10 +1888,8 @@ class _AppDrawerPage extends StatefulWidget {
     required this.mode,
     required this.theme,
     required this.systemWallpaper,
-    required this.isPinned,
     required this.launchApp,
     required this.openAppActions,
-    required this.addToHome,
     required this.openCustomizer,
   });
 
@@ -1876,10 +1898,8 @@ class _AppDrawerPage extends StatefulWidget {
   final LauncherMode mode;
   final _ModeThemeData theme;
   final Uint8List? systemWallpaper;
-  final bool Function(AppInfo app) isPinned;
   final Future<void> Function(String packageName) launchApp;
   final Future<void> Function(AppInfo app) openAppActions;
-  final Future<void> Function(String packageName) addToHome;
   final Future<void> Function() openCustomizer;
 
   @override
@@ -1924,102 +1944,66 @@ class _AppDrawerPageState extends State<_AppDrawerPage> {
             child: Column(
               children: [
                 Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 12, 16, 10),
+                  padding: const EdgeInsets.fromLTRB(16, 16, 8, 10),
                   child: Row(
                     children: [
-                      IconButton.filledTonal(
-                        onPressed: () => Navigator.pop(context),
-                        icon: const Icon(Icons.arrow_back_rounded),
-                      ),
-                      const SizedBox(width: 10),
                       Expanded(
-                        child: Text(
-                          '${widget.mode.label} app drawer',
-                          style: TextStyle(
-                            color: foreground,
-                            fontSize: 20,
-                            fontWeight: FontWeight.w800,
+                        child: TextField(
+                          controller: _searchController,
+                          onChanged: (_) => setState(() {}),
+                          style: TextStyle(color: foreground, fontSize: 16),
+                          decoration: InputDecoration(
+                            hintText: 'Search',
+                            hintStyle: TextStyle(
+                              color: foreground.withValues(alpha: 0.50),
+                            ),
+                            prefixIcon: Icon(
+                              Icons.search_rounded,
+                              color: foreground.withValues(alpha: 0.70),
+                            ),
+                            filled: true,
+                            fillColor: Colors.white.withValues(alpha: 0.14),
+                            border: OutlineInputBorder(
+                              borderRadius: BorderRadius.circular(28),
+                              borderSide: BorderSide.none,
+                            ),
+                            contentPadding: const EdgeInsets.symmetric(
+                              vertical: 14,
+                            ),
                           ),
                         ),
                       ),
-                      IconButton.filledTonal(
+                      IconButton(
                         onPressed: widget.openCustomizer,
-                        icon: const Icon(Icons.tune_rounded),
-                      ),
-                    ],
-                  ),
-                ),
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(18, 4, 18, 12),
-                  child: TextField(
-                    controller: _searchController,
-                    onChanged: (_) => setState(() {}),
-                    style: TextStyle(color: foreground),
-                    decoration: InputDecoration(
-                      hintText: 'Search apps',
-                      prefixIcon: const Icon(Icons.search_rounded),
-                      filled: true,
-                      fillColor: Colors.white.withValues(alpha: 0.12),
-                      border: OutlineInputBorder(
-                        borderRadius: BorderRadius.circular(22),
-                        borderSide: BorderSide.none,
-                      ),
-                    ),
-                  ),
-                ),
-                Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 20),
-                  child: Row(
-                    children: [
-                      Text(
-                        '${filtered.length} apps',
-                        style: TextStyle(
-                          color: foreground.withValues(alpha: 0.72),
-                          fontWeight: FontWeight.w700,
-                        ),
-                      ),
-                      const Spacer(),
-                      Text(
-                        'Long-press for actions',
-                        style: TextStyle(
-                          color: foreground.withValues(alpha: 0.54),
-                          fontSize: 12,
+                        icon: Icon(
+                          Icons.more_vert_rounded,
+                          color: foreground.withValues(alpha: 0.80),
                         ),
                       ),
                     ],
                   ),
                 ),
-                const SizedBox(height: 12),
                 Expanded(
                   child: GridView.builder(
-                    padding: const EdgeInsets.fromLTRB(18, 0, 18, 30),
+                    padding: const EdgeInsets.fromLTRB(18, 4, 18, 30),
                     gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
                       crossAxisCount: widget.settings.drawerColumns,
-                      mainAxisSpacing: 18,
-                      crossAxisSpacing: 12,
+                      mainAxisSpacing:
+                          widget.settings.compactDrawer ? 12 : 18,
+                      crossAxisSpacing: 10,
                       childAspectRatio:
                           widget.settings.compactDrawer ? 0.76 : 0.68,
                     ),
                     itemCount: filtered.length,
                     itemBuilder: (context, index) {
                       final app = filtered[index];
-                      return _DrawerAppTile(
+                      return _AppTile(
                         app: app,
-                        isPinned: widget.isPinned(app),
-                        darkLabels: darkOnLight,
                         iconSize: 58 * widget.settings.iconScale,
                         labelSize: 11 * widget.settings.labelScale,
                         showLabel: widget.settings.showLabels,
+                        darkLabels: darkOnLight,
                         onTap: () => widget.launchApp(app.packageName),
-                        onAddToHome: () async {
-                          final messenger = ScaffoldMessenger.of(context);
-                          await widget.addToHome(app.packageName);
-                          if (mounted) {
-                            messenger.showSnackBar(
-                              SnackBar(content: Text('${app.name} added')),
-                            );
-                          }
-                        },
                         onLongPress: () => widget.openAppActions(app),
                       );
                     },
@@ -2030,76 +2014,6 @@ class _AppDrawerPageState extends State<_AppDrawerPage> {
           ),
         ],
       ),
-    );
-  }
-}
-
-class _DrawerAppTile extends StatelessWidget {
-  const _DrawerAppTile({
-    required this.app,
-    required this.isPinned,
-    required this.darkLabels,
-    required this.iconSize,
-    required this.labelSize,
-    required this.showLabel,
-    required this.onTap,
-    required this.onAddToHome,
-    required this.onLongPress,
-  });
-
-  final AppInfo app;
-  final bool isPinned;
-  final bool darkLabels;
-  final double iconSize;
-  final double labelSize;
-  final bool showLabel;
-  final VoidCallback onTap;
-  final VoidCallback onAddToHome;
-  final VoidCallback onLongPress;
-
-  @override
-  Widget build(BuildContext context) {
-    return Stack(
-      clipBehavior: Clip.none,
-      children: [
-        Positioned.fill(
-          child: _AppTile(
-            app: app,
-            iconSize: iconSize,
-            labelSize: labelSize,
-            showLabel: showLabel,
-            darkLabels: darkLabels,
-            onTap: onTap,
-            onLongPress: onLongPress,
-          ),
-        ),
-        Positioned(
-          top: -6,
-          right: 4,
-          child: GestureDetector(
-            onTap: onAddToHome,
-            child: Container(
-              width: 26,
-              height: 26,
-              decoration: BoxDecoration(
-                color: isPinned ? const Color(0xFFB8E36A) : Colors.white,
-                shape: BoxShape.circle,
-                boxShadow: [
-                  BoxShadow(
-                    color: Colors.black.withValues(alpha: 0.18),
-                    blurRadius: 10,
-                  ),
-                ],
-              ),
-              child: Icon(
-                isPinned ? Icons.check_rounded : Icons.add_rounded,
-                color: const Color(0xFF0E172C),
-                size: 18,
-              ),
-            ),
-          ),
-        ),
-      ],
     );
   }
 }
@@ -2588,11 +2502,6 @@ class _WorkspaceSlot extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final borderColor =
-        darkOnLight
-            ? const Color(0xFF0E172C).withValues(alpha: 0.08)
-            : Colors.white.withValues(alpha: 0.08);
-
     return DragTarget<LauncherDragPayload>(
       onAcceptWithDetails:
           (details) => onMove(
@@ -2607,27 +2516,17 @@ class _WorkspaceSlot extends StatelessWidget {
           child = AnimatedContainer(
             duration: const Duration(milliseconds: 160),
             decoration: BoxDecoration(
-              color:
-                  hovering
-                      ? Colors.white.withValues(alpha: 0.18)
-                      : Colors.white.withValues(alpha: 0.045),
+              color: hovering
+                  ? Colors.white.withValues(alpha: 0.18)
+                  : Colors.transparent,
               borderRadius: BorderRadius.circular(
                 mode == LauncherMode.hios ? 8 : 18,
               ),
               border: Border.all(
-                color:
-                    hovering
-                        ? Colors.white.withValues(alpha: 0.38)
-                        : borderColor,
-              ),
-            ),
-            child: Center(
-              child: Icon(
-                editing ? Icons.drag_indicator_rounded : Icons.add_rounded,
-                color:
-                    darkOnLight
-                        ? const Color(0xFF0E172C).withValues(alpha: 0.28)
-                        : Colors.white.withValues(alpha: 0.24),
+                color: hovering
+                    ? Colors.white.withValues(alpha: 0.38)
+                    : Colors.transparent,
+                width: 1.5,
               ),
             ),
           );
@@ -3059,8 +2958,6 @@ class NebulaLauncherEngine extends LauncherEngine {
                   hint: 'Search apps',
                 ),
               ),
-              const SizedBox(height: 12),
-              scope.buildModeSwitcherBar(compact: true),
             ],
           ),
         ),
@@ -3156,8 +3053,6 @@ class LeviLauncherEngine extends LauncherEngine {
                   color: Colors.white.withValues(alpha: 0.62),
                 ),
               ),
-              const SizedBox(height: 14),
-              scope.buildModeSwitcherBar(compact: true),
             ],
           ),
         ),
@@ -3277,8 +3172,6 @@ class HiOSLauncherEngine extends LauncherEngine {
                     ),
                   ],
                 ),
-                const SizedBox(height: 10),
-                scope.buildModeSwitcherBar(compact: true),
               ],
             ),
           ),
@@ -3349,7 +3242,7 @@ class LauncherSettings {
       mode: LauncherMode.nebula,
       wallpaper: WallpaperStyle.system,
       homeColumns: 4,
-      drawerColumns: 4,
+      drawerColumns: 5,
       iconScale: 1,
       labelScale: 1,
       showLabels: true,
