@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -33,6 +34,8 @@ class LauncherApp extends StatelessWidget {
 
 enum LauncherMode { nebula, levi, hios }
 
+enum WallpaperStyle { system, aurora, cityLight, freshBlue, ember }
+
 extension LauncherModeX on LauncherMode {
   String get label => switch (this) {
     LauncherMode.nebula => 'Nebula',
@@ -53,6 +56,42 @@ extension LauncherModeX on LauncherMode {
   };
 }
 
+extension WallpaperStyleX on WallpaperStyle {
+  String get label => switch (this) {
+    WallpaperStyle.system => 'System',
+    WallpaperStyle.aurora => 'Aurora',
+    WallpaperStyle.cityLight => 'City',
+    WallpaperStyle.freshBlue => 'Fresh',
+    WallpaperStyle.ember => 'Ember',
+  };
+
+  List<Color> get colors => switch (this) {
+    WallpaperStyle.system => const [Color(0xFF0B1020), Color(0xFF111827)],
+    WallpaperStyle.aurora => const [
+      Color(0xFF11312C),
+      Color(0xFF2D8CFF),
+      Color(0xFF86EFAC),
+    ],
+    WallpaperStyle.cityLight => const [
+      Color(0xFF101828),
+      Color(0xFF334155),
+      Color(0xFFF59E0B),
+    ],
+    WallpaperStyle.freshBlue => const [
+      Color(0xFFF8FBFF),
+      Color(0xFF9AD7FF),
+      Color(0xFF2D8CFF),
+    ],
+    WallpaperStyle.ember => const [
+      Color(0xFF1A1008),
+      Color(0xFFB45309),
+      Color(0xFFFFE08A),
+    ],
+  };
+
+  bool get isLight => this == WallpaperStyle.freshBlue;
+}
+
 class LauncherHomePage extends StatefulWidget {
   const LauncherHomePage({super.key});
 
@@ -62,6 +101,8 @@ class LauncherHomePage extends StatefulWidget {
 
 class _LauncherHomePageState extends State<LauncherHomePage>
     with WidgetsBindingObserver {
+  static const _wallpaperChannel = MethodChannel('launcher/wallpaper');
+
   static final Map<LauncherMode, LauncherEngine> _engines = {
     for (final engine in const [
       NebulaLauncherEngine(),
@@ -71,14 +112,20 @@ class _LauncherHomePageState extends State<LauncherHomePage>
       engine.mode: engine,
   };
 
-  final TextEditingController _searchController = TextEditingController();
+  final PageController _pageController = PageController(initialPage: 1);
 
   List<AppInfo> _apps = const [];
   Set<String> _pinnedPackages = <String>{};
+  Map<LauncherMode, List<LauncherPageLayout>> _workspaces = {
+    for (final mode in LauncherMode.values) mode: LauncherPageLayout.defaults(),
+  };
   LauncherSettings _settings = LauncherSettings.defaults();
   DateTime _now = DateTime.now();
+  Uint8List? _systemWallpaper;
 
   bool _loading = true;
+  bool _editing = false;
+  int _pageIndex = 1;
   Timer? _clockTimer;
 
   bool get _isAndroid =>
@@ -95,7 +142,7 @@ class _LauncherHomePageState extends State<LauncherHomePage>
   @override
   void dispose() {
     _clockTimer?.cancel();
-    _searchController.dispose();
+    _pageController.dispose();
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
   }
@@ -104,11 +151,13 @@ class _LauncherHomePageState extends State<LauncherHomePage>
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed && _isAndroid) {
       unawaited(_loadApps());
+      unawaited(_loadSystemWallpaper());
     }
   }
 
   Future<void> _bootstrap() async {
     await _loadPrefs();
+    unawaited(_loadSystemWallpaper());
     if (_isAndroid) {
       await _loadApps();
     } else {
@@ -130,7 +179,50 @@ class _LauncherHomePageState extends State<LauncherHomePage>
       _settings = LauncherSettings.fromPrefs(prefs);
       _pinnedPackages =
           prefs.getStringList(_PrefsKeys.pinnedApps)?.toSet() ?? {};
+      _workspaces = _loadWorkspaces(prefs);
     });
+  }
+
+  Map<LauncherMode, List<LauncherPageLayout>> _loadWorkspaces(
+    SharedPreferences prefs,
+  ) {
+    return {
+      for (final mode in LauncherMode.values)
+        mode: LauncherPageLayout.listFromPrefs(
+          prefs.getString(_PrefsKeys.workspaceFor(mode)),
+          pageCount: _defaultPageCountForMode(mode),
+        ),
+    };
+  }
+
+  void _ensureWorkspaceSeeded(List<AppInfo> apps) {
+    if (apps.isEmpty) return;
+
+    for (final mode in LauncherMode.values) {
+      final pages = _workspaces[mode] ?? LauncherPageLayout.defaults();
+      final hasUserLayout = pages.any(
+        (page) => page.packages.any((p) => p != null),
+      );
+      if (hasUserLayout) continue;
+
+      final seeded = LauncherPageLayout.defaults(
+        pageCount: _defaultPageCountForMode(mode),
+      );
+      final seedPackages = apps
+          .take(_seedCountForMode(mode))
+          .map((app) => app.packageName);
+      var cursor = 0;
+      for (final packageName in seedPackages) {
+        final pageIndex = cursor ~/ _slotCountForMode(mode);
+        final slotIndex = cursor % _slotCountForMode(mode);
+        if (pageIndex >= seeded.length) break;
+        seeded[pageIndex].packages[slotIndex] = packageName;
+        cursor++;
+      }
+
+      _workspaces[mode] = seeded;
+      _pinnedPackages.addAll(seedPackages);
+    }
   }
 
   Future<void> _savePrefs() async {
@@ -146,6 +238,17 @@ class _LauncherHomePageState extends State<LauncherHomePage>
     await prefs.setDouble(_PrefsKeys.labelScale, _settings.labelScale);
     await prefs.setBool(_PrefsKeys.showLabels, _settings.showLabels);
     await prefs.setBool(_PrefsKeys.compactDrawer, _settings.compactDrawer);
+    await prefs.setString(_PrefsKeys.wallpaperStyle, _settings.wallpaper.name);
+    for (final mode in LauncherMode.values) {
+      await prefs.setString(
+        _PrefsKeys.workspaceFor(mode),
+        jsonEncode(
+          (_workspaces[mode] ?? LauncherPageLayout.defaults())
+              .map((page) => page.toJson())
+              .toList(growable: false),
+        ),
+      );
+    }
   }
 
   Future<void> _loadApps() async {
@@ -156,12 +259,39 @@ class _LauncherHomePageState extends State<LauncherHomePage>
       if (!mounted) return;
       setState(() {
         _apps = apps;
+        _ensureWorkspaceSeeded(apps);
         _loading = false;
       });
+      unawaited(_savePrefs());
     } catch (_) {
       if (!mounted) return;
       setState(() => _loading = false);
     }
+  }
+
+  Future<void> _loadSystemWallpaper() async {
+    if (!_isAndroid) return;
+    try {
+      final bytes = await _wallpaperChannel.invokeMethod<Uint8List>(
+        'getWallpaper',
+      );
+      if (!mounted || bytes == null) return;
+      setState(() => _systemWallpaper = bytes);
+    } catch (_) {}
+  }
+
+  Future<void> _changeWallpaper(WallpaperStyle wallpaper) async {
+    setState(() => _settings = _settings.copyWith(wallpaper: wallpaper));
+    await _savePrefs();
+
+    if (wallpaper == WallpaperStyle.system || !_isAndroid) return;
+
+    try {
+      await _wallpaperChannel.invokeMethod<void>('setGeneratedWallpaper', {
+        'style': wallpaper.name,
+      });
+      await _loadSystemWallpaper();
+    } catch (_) {}
   }
 
   Future<void> _launchApp(String packageName) async {
@@ -171,7 +301,12 @@ class _LauncherHomePageState extends State<LauncherHomePage>
 
   Future<void> _switchMode(LauncherMode mode) async {
     if (_settings.mode == mode) return;
-    setState(() => _settings = _settings.copyWith(mode: mode));
+    setState(() {
+      _settings = _settings.copyWith(mode: mode);
+      _editing = false;
+      _pageIndex = 1;
+    });
+    _pageController.jumpToPage(1);
     await _savePrefs();
   }
 
@@ -203,15 +338,150 @@ class _LauncherHomePageState extends State<LauncherHomePage>
           .take(3)
           .toList();
 
-  Future<void> _togglePinned(AppInfo app) async {
+  Map<String, AppInfo> get _appByPackage => {
+    for (final app in _apps) app.packageName: app,
+  };
+
+  List<LauncherPageLayout> get _currentWorkspace =>
+      _workspaces[_settings.mode] ?? LauncherPageLayout.defaults();
+
+  int get _visibleWorkspacePageIndex =>
+      (_pageIndex - 1).clamp(0, (_currentWorkspace.length - 1).clamp(0, 999));
+
+  int _slotCountForMode(LauncherMode mode) {
+    return switch (mode) {
+      LauncherMode.nebula => _settings.homeColumns * 5,
+      LauncherMode.levi => 8,
+      LauncherMode.hios => 16,
+    };
+  }
+
+  int _defaultPageCountForMode(LauncherMode mode) {
+    return switch (mode) {
+      LauncherMode.nebula => 3,
+      LauncherMode.levi => 2,
+      LauncherMode.hios => 4,
+    };
+  }
+
+  int _seedCountForMode(LauncherMode mode) {
+    return switch (mode) {
+      LauncherMode.nebula => 18,
+      LauncherMode.levi => 8,
+      LauncherMode.hios => 24,
+    };
+  }
+
+  Future<void> _addWorkspacePage() async {
     setState(() {
-      if (_pinnedPackages.contains(app.packageName)) {
-        _pinnedPackages.remove(app.packageName);
-      } else {
-        _pinnedPackages.add(app.packageName);
-      }
+      final pages = [..._currentWorkspace, LauncherPageLayout.empty()];
+      _workspaces = {..._workspaces, _settings.mode: pages};
     });
     await _savePrefs();
+  }
+
+  Future<void> _removeCurrentWorkspacePage() async {
+    final pages = _currentWorkspace;
+    if (pages.length <= 1) return;
+
+    final pageToRemove = _visibleWorkspacePageIndex;
+    setState(() {
+      final nextPages = [...pages]..removeAt(pageToRemove);
+      _workspaces = {..._workspaces, _settings.mode: nextPages};
+      _pageIndex = (_pageIndex - 1).clamp(1, nextPages.length);
+    });
+    if (_pageController.hasClients) {
+      _pageController.jumpToPage(_pageIndex);
+    }
+    await _savePrefs();
+  }
+
+  void _enterEditMode() {
+    if (_editing) return;
+    HapticFeedback.mediumImpact();
+    setState(() => _editing = true);
+  }
+
+  void _exitEditMode() {
+    if (!_editing) return;
+    setState(() => _editing = false);
+  }
+
+  Future<void> _moveWorkspaceApp({
+    required String packageName,
+    required int pageIndex,
+    required int slotIndex,
+  }) async {
+    final pages = _currentWorkspace.map((page) => page.copy()).toList();
+    while (pageIndex >= pages.length) {
+      pages.add(LauncherPageLayout.empty());
+    }
+
+    for (final page in pages) {
+      page.removePackage(packageName);
+    }
+
+    pages[pageIndex].ensureSlot(slotIndex);
+    pages[pageIndex].packages[slotIndex] = packageName;
+
+    setState(() {
+      _pinnedPackages.add(packageName);
+      _workspaces = {..._workspaces, _settings.mode: pages};
+    });
+    await _savePrefs();
+  }
+
+  Future<void> _removeAppFromWorkspace(String packageName) async {
+    final pages = _currentWorkspace.map((page) => page.copy()).toList();
+    for (final page in pages) {
+      page.removePackage(packageName);
+    }
+    setState(() {
+      _pinnedPackages.remove(packageName);
+      _workspaces = {..._workspaces, _settings.mode: pages};
+    });
+    await _savePrefs();
+  }
+
+  Future<void> _addAppToFirstEmptySlot(String packageName) async {
+    final pages = _currentWorkspace.map((page) => page.copy()).toList();
+    for (final page in pages) {
+      page.removePackage(packageName);
+    }
+
+    final targetPage = _visibleWorkspacePageIndex.clamp(0, pages.length - 1);
+    final target = pages[targetPage];
+    final slotLimit = _slotCountForMode(_settings.mode);
+    var slot = target.firstEmptySlot(limit: slotLimit);
+    if (slot == -1) {
+      pages.add(LauncherPageLayout.empty());
+      slot = 0;
+    }
+
+    final pageIndex =
+        slot == 0 && target.firstEmptySlot(limit: slotLimit) == -1
+            ? pages.length - 1
+            : targetPage;
+    pages[pageIndex].ensureSlot(slot);
+    pages[pageIndex].packages[slot] = packageName;
+
+    setState(() {
+      _pinnedPackages.add(packageName);
+      _workspaces = {..._workspaces, _settings.mode: pages};
+    });
+    await _savePrefs();
+  }
+
+  void _onHomePageChanged(int index) {
+    setState(() => _pageIndex = index);
+  }
+
+  Future<void> _togglePinned(AppInfo app) async {
+    if (_pinnedPackages.contains(app.packageName)) {
+      await _removeAppFromWorkspace(app.packageName);
+    } else {
+      await _addAppToFirstEmptySlot(app.packageName);
+    }
   }
 
   Future<void> _openAppActions(AppInfo app) async {
@@ -239,7 +509,10 @@ class _LauncherHomePageState extends State<LauncherHomePage>
                 const SizedBox(height: 16),
                 _ActionTile(
                   icon: isPinned ? Icons.push_pin_outlined : Icons.push_pin,
-                  title: isPinned ? 'Remove from home' : 'Pin to home',
+                  title:
+                      isPinned
+                          ? 'Remove from home pages'
+                          : 'Add to current page',
                   onTap: () async {
                     Navigator.pop(context);
                     await _togglePinned(app);
@@ -270,139 +543,136 @@ class _LauncherHomePageState extends State<LauncherHomePage>
   }
 
   Future<void> _openDrawer() async {
-    _searchController.clear();
+    _exitEditMode();
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute(
+        fullscreenDialog: true,
+        builder:
+            (context) => _AppDrawerPage(
+              apps: _apps,
+              settings: _settings,
+              mode: _settings.mode,
+              theme: _modeTheme,
+              systemWallpaper: _systemWallpaper,
+              isPinned: (app) => _pinnedPackages.contains(app.packageName),
+              launchApp: _launchApp,
+              openAppActions: _openAppActions,
+              addToHome: _addAppToFirstEmptySlot,
+              openCustomizer: _openCustomizer,
+            ),
+      ),
+    );
+  }
+
+  Future<void> _openWallpaperPicker() async {
     final modeTheme = _modeTheme;
     await showModalBottomSheet<void>(
       context: context,
-      isScrollControlled: true,
-      useSafeArea: true,
-      backgroundColor: Colors.transparent,
+      backgroundColor: modeTheme.sheetColor,
+      showDragHandle: true,
       builder: (context) {
-        return StatefulBuilder(
-          builder: (context, setModalState) {
-            final query = _searchController.text.trim().toLowerCase();
-            final filtered =
-                query.isEmpty
-                    ? _apps
-                    : _apps
-                        .where(
-                          (app) =>
-                              app.name.toLowerCase().contains(query) ||
-                              app.packageName.toLowerCase().contains(query),
-                        )
-                        .toList();
+        return SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(20, 8, 20, 24),
+            child: _WallpaperSelector(
+              currentWallpaper: _settings.wallpaper,
+              systemWallpaper: _systemWallpaper,
+              onSelected: (wallpaper) async {
+                Navigator.pop(context);
+                await _changeWallpaper(wallpaper);
+              },
+            ),
+          ),
+        );
+      },
+    );
+  }
 
-            return FractionallySizedBox(
-              heightFactor: 0.94,
-              child: Container(
-                decoration: BoxDecoration(
-                  color: modeTheme.drawerColor,
-                  borderRadius: const BorderRadius.vertical(
-                    top: Radius.circular(32),
+  Future<void> _openHomeEditor() async {
+    _enterEditMode();
+    final modeTheme = _modeTheme;
+    await showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: modeTheme.sheetColor,
+      showDragHandle: true,
+      builder: (context) {
+        return SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(20, 8, 20, 24),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text(
+                  'Home screen editor',
+                  style: TextStyle(fontSize: 24, fontWeight: FontWeight.w800),
+                ),
+                const SizedBox(height: 8),
+                Text(
+                  'Drag apps to move them, then use the actions below to add pages or change wallpaper.',
+                  style: TextStyle(
+                    color: Colors.white.withValues(alpha: 0.72),
+                    height: 1.4,
                   ),
                 ),
-                child: Column(
+                const SizedBox(height: 18),
+                Row(
                   children: [
-                    const SizedBox(height: 18),
-                    Container(
-                      width: 44,
-                      height: 4,
-                      decoration: BoxDecoration(
-                        color: Colors.white24,
-                        borderRadius: BorderRadius.circular(999),
-                      ),
-                    ),
-                    Padding(
-                      padding: const EdgeInsets.fromLTRB(20, 20, 20, 12),
-                      child: Row(
-                        children: [
-                          Expanded(
-                            child: Container(
-                              decoration: BoxDecoration(
-                                color: Colors.white.withValues(alpha: 0.08),
-                                borderRadius: BorderRadius.circular(18),
-                                border: Border.all(
-                                  color: Colors.white.withValues(alpha: 0.08),
-                                ),
-                              ),
-                              child: TextField(
-                                controller: _searchController,
-                                onChanged: (_) => setModalState(() {}),
-                                decoration: const InputDecoration(
-                                  hintText: 'Search apps',
-                                  border: InputBorder.none,
-                                  prefixIcon: Icon(Icons.search_rounded),
-                                  contentPadding: EdgeInsets.symmetric(
-                                    vertical: 16,
-                                  ),
-                                ),
-                              ),
-                            ),
-                          ),
-                          const SizedBox(width: 12),
-                          IconButton.filledTonal(
-                            onPressed: () {
-                              Navigator.pop(context);
-                              _openCustomizer();
-                            },
-                            icon: const Icon(Icons.tune_rounded),
-                          ),
-                        ],
-                      ),
-                    ),
-                    Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 20),
-                      child: Row(
-                        children: [
-                          Text(
-                            '${filtered.length} apps',
-                            style: TextStyle(
-                              color: Colors.white.withValues(alpha: 0.72),
-                              fontSize: 13,
-                              fontWeight: FontWeight.w600,
-                            ),
-                          ),
-                          const Spacer(),
-                          Icon(
-                            _settings.compactDrawer
-                                ? Icons.grid_view_rounded
-                                : Icons.grid_view_outlined,
-                            size: 18,
-                            color: Colors.white.withValues(alpha: 0.68),
-                          ),
-                        ],
-                      ),
-                    ),
-                    const SizedBox(height: 14),
                     Expanded(
-                      child: GridView.builder(
-                        padding: const EdgeInsets.fromLTRB(20, 0, 20, 32),
-                        gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-                          crossAxisCount: _settings.drawerColumns,
-                          mainAxisSpacing: 18,
-                          crossAxisSpacing: 14,
-                          childAspectRatio:
-                              _settings.compactDrawer ? 0.76 : 0.68,
-                        ),
-                        itemCount: filtered.length,
-                        itemBuilder: (context, index) {
-                          final app = filtered[index];
-                          return _AppTile(
-                            app: app,
-                            iconSize: 58 * _settings.iconScale,
-                            labelSize: 11 * _settings.labelScale,
-                            showLabel: _settings.showLabels,
-                            onTap: () => _launchApp(app.packageName),
-                            onLongPress: () => _openAppActions(app),
-                          );
+                      child: FilledButton.icon(
+                        onPressed: () async {
+                          Navigator.pop(context);
+                          await _addWorkspacePage();
                         },
+                        icon: const Icon(Icons.add_rounded),
+                        label: const Text('New page'),
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: OutlinedButton.icon(
+                        onPressed:
+                            _currentWorkspace.length <= 1
+                                ? null
+                                : () async {
+                                  Navigator.pop(context);
+                                  await _removeCurrentWorkspacePage();
+                                },
+                        icon: const Icon(Icons.delete_outline_rounded),
+                        label: const Text('Remove page'),
                       ),
                     ),
                   ],
                 ),
-              ),
-            );
-          },
+                const SizedBox(height: 12),
+                Row(
+                  children: [
+                    Expanded(
+                      child: OutlinedButton.icon(
+                        onPressed: () async {
+                          Navigator.pop(context);
+                          await _openWallpaperPicker();
+                        },
+                        icon: const Icon(Icons.wallpaper_rounded),
+                        label: const Text('Wallpaper'),
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: OutlinedButton.icon(
+                        onPressed: () async {
+                          Navigator.pop(context);
+                          await _openCustomizer();
+                        },
+                        icon: const Icon(Icons.tune_rounded),
+                        label: const Text('More setup'),
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
         );
       },
     );
@@ -452,6 +722,15 @@ class _LauncherHomePageState extends State<LauncherHomePage>
                           (mode) => update(
                             () => _settings = _settings.copyWith(mode: mode),
                           ),
+                    ),
+                    const SizedBox(height: 24),
+                    _WallpaperSelector(
+                      currentWallpaper: _settings.wallpaper,
+                      systemWallpaper: _systemWallpaper,
+                      onSelected: (wallpaper) async {
+                        await _changeWallpaper(wallpaper);
+                        setModalState(() {});
+                      },
                     ),
                     const SizedBox(height: 24),
                     _SliderTile(
@@ -563,12 +842,27 @@ class _LauncherHomePageState extends State<LauncherHomePage>
         now: _now,
         apps: _apps,
         loading: _loading,
+        appByPackage: _appByPackage,
         pinnedApps: _pinnedApps,
         dockApps: _dockApps,
         homeApps: _homeApps,
         leviQuickApps: _leviQuickApps,
         hiosSuggestions: _hiosSuggestions,
+        editing: _editing,
+        workspacePages: _currentWorkspace,
+        pageController: _pageController,
+        pageIndex: _pageIndex,
+        slotCount: _slotCountForMode(_settings.mode),
+        onPageChanged: _onHomePageChanged,
+        moveAppToSlot: _moveWorkspaceApp,
+        removeAppFromWorkspace: _removeAppFromWorkspace,
+        addWorkspacePage: _addWorkspacePage,
+        removeCurrentWorkspacePage: _removeCurrentWorkspacePage,
         openDrawer: _openDrawer,
+        openHomeEditor: _openHomeEditor,
+        openWallpaperPicker: _openWallpaperPicker,
+        enterEditMode: _enterEditMode,
+        exitEditMode: _exitEditMode,
         openCustomizer: _openCustomizer,
         launchApp: _launchApp,
         openAppActions: _openAppActions,
@@ -649,14 +943,41 @@ class _LauncherHomePageState extends State<LauncherHomePage>
     return Scaffold(
       body: Stack(
         children: [
-          _Backdrop(mode: _settings.mode),
+          _WallpaperSurface(
+            style: _settings.wallpaper,
+            systemWallpaper: _systemWallpaper,
+          ),
+          _Backdrop(mode: _settings.mode, wallpaper: _settings.wallpaper),
           SafeArea(
-            child: RefreshIndicator(
-              color: _modeTheme.accent,
-              onRefresh: _loadApps,
-              child: _buildHomeContent(),
+            child: GestureDetector(
+              behavior: HitTestBehavior.translucent,
+              onLongPress: _openHomeEditor,
+              child: RefreshIndicator(
+                color: _modeTheme.accent,
+                onRefresh: _loadApps,
+                child: _buildHomeContent(),
+              ),
             ),
           ),
+          if (_editing)
+            SafeArea(
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(16, 10, 16, 16),
+                child: Column(
+                  children: [
+                    _EditingBanner(
+                      darkOnLight: _settings.mode == LauncherMode.hios,
+                      currentPage: _visibleWorkspacePageIndex + 1,
+                      pageCount: _currentWorkspace.length,
+                      onDone: _exitEditMode,
+                      onAddPage: _addWorkspacePage,
+                      onWallpaper: _openWallpaperPicker,
+                    ),
+                    const Spacer(),
+                  ],
+                ),
+              ),
+            ),
         ],
       ),
     );
@@ -695,23 +1016,54 @@ class _ModeThemeData {
   }
 }
 
+class _WallpaperSurface extends StatelessWidget {
+  const _WallpaperSurface({required this.style, required this.systemWallpaper});
+
+  final WallpaperStyle style;
+  final Uint8List? systemWallpaper;
+
+  @override
+  Widget build(BuildContext context) {
+    if (style == WallpaperStyle.system && systemWallpaper != null) {
+      return Positioned.fill(
+        child: Image.memory(systemWallpaper!, fit: BoxFit.cover),
+      );
+    }
+
+    return Positioned.fill(
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          gradient: LinearGradient(
+            begin: Alignment.topLeft,
+            end: Alignment.bottomRight,
+            colors: style.colors,
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 class _Backdrop extends StatelessWidget {
-  const _Backdrop({required this.mode});
+  const _Backdrop({required this.mode, required this.wallpaper});
 
   final LauncherMode mode;
+  final WallpaperStyle wallpaper;
 
   @override
   Widget build(BuildContext context) {
     return switch (mode) {
-      LauncherMode.nebula => const _NebulaBackdrop(),
-      LauncherMode.levi => const _LeviBackdrop(),
-      LauncherMode.hios => const _HiOSBackdrop(),
+      LauncherMode.nebula => _NebulaBackdrop(wallpaper: wallpaper),
+      LauncherMode.levi => _LeviBackdrop(wallpaper: wallpaper),
+      LauncherMode.hios => _HiOSBackdrop(wallpaper: wallpaper),
     };
   }
 }
 
 class _NebulaBackdrop extends StatelessWidget {
-  const _NebulaBackdrop();
+  const _NebulaBackdrop({required this.wallpaper});
+
+  final WallpaperStyle wallpaper;
 
   @override
   Widget build(BuildContext context) {
@@ -719,11 +1071,15 @@ class _NebulaBackdrop extends StatelessWidget {
       fit: StackFit.expand,
       children: [
         Container(
-          decoration: const BoxDecoration(
+          decoration: BoxDecoration(
             gradient: LinearGradient(
               begin: Alignment.topLeft,
               end: Alignment.bottomRight,
-              colors: [Color(0xFF0A1019), Color(0xFF111B2C), Color(0xFF090D14)],
+              colors: [
+                const Color(0xFF0A1019).withValues(alpha: 0.72),
+                const Color(0xFF111B2C).withValues(alpha: 0.62),
+                const Color(0xFF090D14).withValues(alpha: 0.78),
+              ],
             ),
           ),
         ),
@@ -757,14 +1113,16 @@ class _NebulaBackdrop extends StatelessWidget {
 }
 
 class _LeviBackdrop extends StatelessWidget {
-  const _LeviBackdrop();
+  const _LeviBackdrop({required this.wallpaper});
+
+  final WallpaperStyle wallpaper;
 
   @override
   Widget build(BuildContext context) {
     return Stack(
       fit: StackFit.expand,
       children: [
-        Container(color: const Color(0xFF090B09)),
+        Container(color: const Color(0xFF090B09).withValues(alpha: 0.72)),
         Positioned.fill(
           child: DecoratedBox(
             decoration: BoxDecoration(
@@ -772,9 +1130,9 @@ class _LeviBackdrop extends StatelessWidget {
                 begin: Alignment.topCenter,
                 end: Alignment.bottomCenter,
                 colors: [
-                  const Color(0xFF141914),
-                  const Color(0xFF090B09),
-                  const Color(0xFF060706),
+                  const Color(0xFF141914).withValues(alpha: 0.76),
+                  const Color(0xFF090B09).withValues(alpha: 0.68),
+                  const Color(0xFF060706).withValues(alpha: 0.82),
                 ],
               ),
             ),
@@ -802,19 +1160,26 @@ class _LeviBackdrop extends StatelessWidget {
 }
 
 class _HiOSBackdrop extends StatelessWidget {
-  const _HiOSBackdrop();
+  const _HiOSBackdrop({required this.wallpaper});
+
+  final WallpaperStyle wallpaper;
 
   @override
   Widget build(BuildContext context) {
+    final overlayAlpha = wallpaper.isLight ? 0.42 : 0.26;
     return Stack(
       fit: StackFit.expand,
       children: [
         Container(
-          decoration: const BoxDecoration(
+          decoration: BoxDecoration(
             gradient: LinearGradient(
               begin: Alignment.topCenter,
               end: Alignment.bottomCenter,
-              colors: [Color(0xFFF3F8FF), Color(0xFFE3EEFF), Color(0xFFFFFFFF)],
+              colors: [
+                const Color(0xFFF3F8FF).withValues(alpha: overlayAlpha),
+                const Color(0xFFE3EEFF).withValues(alpha: overlayAlpha),
+                Colors.white.withValues(alpha: overlayAlpha + 0.08),
+              ],
             ),
           ),
         ),
@@ -950,6 +1315,191 @@ class _ModeSelector extends StatelessWidget {
   }
 }
 
+class _WallpaperSelector extends StatelessWidget {
+  const _WallpaperSelector({
+    required this.currentWallpaper,
+    required this.systemWallpaper,
+    required this.onSelected,
+  });
+
+  final WallpaperStyle currentWallpaper;
+  final Uint8List? systemWallpaper;
+  final ValueChanged<WallpaperStyle> onSelected;
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        const Text(
+          'Wallpaper',
+          style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700),
+        ),
+        const SizedBox(height: 12),
+        SizedBox(
+          height: 116,
+          child: ListView.separated(
+            scrollDirection: Axis.horizontal,
+            itemCount: WallpaperStyle.values.length,
+            separatorBuilder: (_, _) => const SizedBox(width: 12),
+            itemBuilder: (context, index) {
+              final wallpaper = WallpaperStyle.values[index];
+              final selected = wallpaper == currentWallpaper;
+              return GestureDetector(
+                onTap: () => onSelected(wallpaper),
+                child: SizedBox(
+                  width: 86,
+                  child: Column(
+                    children: [
+                      Expanded(
+                        child: AnimatedContainer(
+                          duration: const Duration(milliseconds: 180),
+                          padding: const EdgeInsets.all(3),
+                          decoration: BoxDecoration(
+                            borderRadius: BorderRadius.circular(20),
+                            border: Border.all(
+                              color:
+                                  selected
+                                      ? Colors.white
+                                      : Colors.white.withValues(alpha: 0.14),
+                              width: selected ? 2 : 1,
+                            ),
+                          ),
+                          child: ClipRRect(
+                            borderRadius: BorderRadius.circular(16),
+                            child: _WallpaperPreview(
+                              wallpaper: wallpaper,
+                              systemWallpaper: systemWallpaper,
+                            ),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(height: 8),
+                      Text(
+                        wallpaper.label,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 12,
+                          fontWeight:
+                              selected ? FontWeight.w800 : FontWeight.w600,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              );
+            },
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class _WallpaperPreview extends StatelessWidget {
+  const _WallpaperPreview({
+    required this.wallpaper,
+    required this.systemWallpaper,
+  });
+
+  final WallpaperStyle wallpaper;
+  final Uint8List? systemWallpaper;
+
+  @override
+  Widget build(BuildContext context) {
+    if (wallpaper == WallpaperStyle.system && systemWallpaper != null) {
+      return Image.memory(systemWallpaper!, fit: BoxFit.cover);
+    }
+
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        gradient: LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: wallpaper.colors,
+        ),
+      ),
+      child: const SizedBox.expand(),
+    );
+  }
+}
+
+class _EditingBanner extends StatelessWidget {
+  const _EditingBanner({
+    required this.darkOnLight,
+    required this.currentPage,
+    required this.pageCount,
+    required this.onDone,
+    required this.onAddPage,
+    required this.onWallpaper,
+  });
+
+  final bool darkOnLight;
+  final int currentPage;
+  final int pageCount;
+  final Future<void> Function() onAddPage;
+  final Future<void> Function() onWallpaper;
+  final VoidCallback onDone;
+
+  @override
+  Widget build(BuildContext context) {
+    final fg = darkOnLight ? const Color(0xFF0E172C) : Colors.white;
+    final bg =
+        darkOnLight
+            ? Colors.white.withValues(alpha: 0.92)
+            : const Color(0xFF091018).withValues(alpha: 0.82);
+
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+      decoration: BoxDecoration(
+        color: bg,
+        borderRadius: BorderRadius.circular(24),
+        border: Border.all(color: Colors.white.withValues(alpha: 0.08)),
+      ),
+      child: Row(
+        children: [
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  'Editing home screen',
+                  style: TextStyle(
+                    color: fg,
+                    fontSize: 15,
+                    fontWeight: FontWeight.w800,
+                  ),
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  'Page $currentPage of $pageCount',
+                  style: TextStyle(
+                    color: fg.withValues(alpha: 0.62),
+                    fontSize: 12,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          IconButton(
+            tooltip: 'Add page',
+            onPressed: onAddPage,
+            icon: Icon(Icons.add_box_rounded, color: fg),
+          ),
+          IconButton(
+            tooltip: 'Wallpaper',
+            onPressed: onWallpaper,
+            icon: Icon(Icons.wallpaper_rounded, color: fg),
+          ),
+          TextButton(onPressed: onDone, child: const Text('Done')),
+        ],
+      ),
+    );
+  }
+}
+
 class _ModeChip extends StatelessWidget {
   const _ModeChip({
     required this.mode,
@@ -1001,83 +1551,6 @@ class _ModeChip extends StatelessWidget {
             ),
           ],
         ),
-      ),
-    );
-  }
-}
-
-class _HeroCard extends StatelessWidget {
-  const _HeroCard({
-    required this.title,
-    required this.body,
-    required this.icon,
-    required this.onPrimaryTap,
-    required this.onSecondaryTap,
-  });
-
-  final String title;
-  final String body;
-  final IconData icon;
-  final VoidCallback onPrimaryTap;
-  final VoidCallback onSecondaryTap;
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      padding: const EdgeInsets.all(18),
-      decoration: BoxDecoration(
-        color: Colors.white.withValues(alpha: 0.08),
-        borderRadius: BorderRadius.circular(30),
-        border: Border.all(color: Colors.white.withValues(alpha: 0.08)),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Container(
-            width: 52,
-            height: 52,
-            decoration: BoxDecoration(
-              color: const Color(0xFF8AB4FF).withValues(alpha: 0.16),
-              borderRadius: BorderRadius.circular(18),
-            ),
-            child: Icon(icon, color: const Color(0xFFE9F1FF)),
-          ),
-          const SizedBox(height: 14),
-          Text(
-            title,
-            style: const TextStyle(
-              fontSize: 22,
-              fontWeight: FontWeight.w800,
-              height: 1.1,
-            ),
-          ),
-          const SizedBox(height: 10),
-          Text(
-            body,
-            style: TextStyle(
-              height: 1.45,
-              color: Colors.white.withValues(alpha: 0.72),
-            ),
-          ),
-          const SizedBox(height: 18),
-          Row(
-            children: [
-              Expanded(
-                child: FilledButton(
-                  onPressed: onPrimaryTap,
-                  child: const Text('Browse apps'),
-                ),
-              ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: OutlinedButton(
-                  onPressed: onSecondaryTap,
-                  child: const Text('Customize'),
-                ),
-              ),
-            ],
-          ),
-        ],
       ),
     );
   }
@@ -1165,17 +1638,26 @@ class _SectionLabel extends StatelessWidget {
 }
 
 class _MiniStatChip extends StatelessWidget {
-  const _MiniStatChip({required this.label, required this.value});
+  const _MiniStatChip({
+    required this.label,
+    required this.value,
+    this.darkOnLight = false,
+  });
 
   final String label;
   final String value;
+  final bool darkOnLight;
 
   @override
   Widget build(BuildContext context) {
+    final fg = darkOnLight ? const Color(0xFF0E172C) : Colors.white;
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
       decoration: BoxDecoration(
-        color: Colors.white.withValues(alpha: 0.06),
+        color:
+            darkOnLight
+                ? const Color(0xFF0E172C).withValues(alpha: 0.06)
+                : Colors.white.withValues(alpha: 0.06),
         borderRadius: BorderRadius.circular(16),
       ),
       child: Column(
@@ -1187,13 +1669,17 @@ class _MiniStatChip extends StatelessWidget {
             style: TextStyle(
               fontSize: 11,
               fontWeight: FontWeight.w700,
-              color: Colors.white.withValues(alpha: 0.56),
+              color: fg.withValues(alpha: 0.56),
             ),
           ),
           const SizedBox(height: 4),
           Text(
             value,
-            style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w700),
+            style: TextStyle(
+              color: fg,
+              fontSize: 14,
+              fontWeight: FontWeight.w700,
+            ),
           ),
         ],
       ),
@@ -1206,20 +1692,17 @@ class _LeviListTile extends StatelessWidget {
     required this.app,
     required this.subtitle,
     required this.onTap,
-    required this.onLongPress,
   });
 
   final AppInfo app;
   final String subtitle;
   final VoidCallback onTap;
-  final VoidCallback onLongPress;
 
   @override
   Widget build(BuildContext context) {
     return InkWell(
       borderRadius: BorderRadius.circular(24),
       onTap: onTap,
-      onLongPress: onLongPress,
       child: Ink(
         padding: const EdgeInsets.all(14),
         decoration: BoxDecoration(
@@ -1262,87 +1745,6 @@ class _LeviListTile extends StatelessWidget {
               color: Colors.white.withValues(alpha: 0.68),
             ),
           ],
-        ),
-      ),
-    );
-  }
-}
-
-class _HiOSMetricCard extends StatelessWidget {
-  const _HiOSMetricCard({
-    required this.title,
-    required this.value,
-    required this.icon,
-    required this.tint,
-  });
-
-  final String title;
-  final String value;
-  final IconData icon;
-  final Color tint;
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      padding: const EdgeInsets.all(16),
-      decoration: BoxDecoration(
-        color: Colors.white,
-        borderRadius: BorderRadius.circular(24),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Container(
-            width: 40,
-            height: 40,
-            decoration: BoxDecoration(
-              color: tint.withValues(alpha: 0.18),
-              borderRadius: BorderRadius.circular(14),
-            ),
-            child: Icon(icon, color: const Color(0xFF0E172C)),
-          ),
-          const SizedBox(height: 14),
-          Text(
-            title,
-            style: TextStyle(
-              fontSize: 12,
-              fontWeight: FontWeight.w700,
-              color: const Color(0xFF0E172C).withValues(alpha: 0.68),
-            ),
-          ),
-          const SizedBox(height: 4),
-          Text(
-            value,
-            style: const TextStyle(
-              fontSize: 16,
-              fontWeight: FontWeight.w800,
-              color: Color(0xFF0E172C),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-class _HiOSTag extends StatelessWidget {
-  const _HiOSTag({required this.label});
-
-  final String label;
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-      decoration: BoxDecoration(
-        color: const Color(0xFFF2F6FD),
-        borderRadius: BorderRadius.circular(999),
-      ),
-      child: Text(
-        label,
-        style: const TextStyle(
-          color: Color(0xFF0E172C),
-          fontWeight: FontWeight.w600,
         ),
       ),
     );
@@ -1455,6 +1857,253 @@ class _EmptyState extends StatelessWidget {
   }
 }
 
+class _AppDrawerPage extends StatefulWidget {
+  const _AppDrawerPage({
+    required this.apps,
+    required this.settings,
+    required this.mode,
+    required this.theme,
+    required this.systemWallpaper,
+    required this.isPinned,
+    required this.launchApp,
+    required this.openAppActions,
+    required this.addToHome,
+    required this.openCustomizer,
+  });
+
+  final List<AppInfo> apps;
+  final LauncherSettings settings;
+  final LauncherMode mode;
+  final _ModeThemeData theme;
+  final Uint8List? systemWallpaper;
+  final bool Function(AppInfo app) isPinned;
+  final Future<void> Function(String packageName) launchApp;
+  final Future<void> Function(AppInfo app) openAppActions;
+  final Future<void> Function(String packageName) addToHome;
+  final Future<void> Function() openCustomizer;
+
+  @override
+  State<_AppDrawerPage> createState() => _AppDrawerPageState();
+}
+
+class _AppDrawerPageState extends State<_AppDrawerPage> {
+  final TextEditingController _searchController = TextEditingController();
+
+  @override
+  void dispose() {
+    _searchController.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final query = _searchController.text.trim().toLowerCase();
+    final filtered =
+        query.isEmpty
+            ? widget.apps
+            : widget.apps
+                .where(
+                  (app) =>
+                      app.name.toLowerCase().contains(query) ||
+                      app.packageName.toLowerCase().contains(query),
+                )
+                .toList();
+    final darkOnLight = widget.mode == LauncherMode.hios;
+    final foreground = darkOnLight ? const Color(0xFF0E172C) : Colors.white;
+
+    return Scaffold(
+      backgroundColor: widget.theme.drawerColor,
+      body: Stack(
+        children: [
+          _WallpaperSurface(
+            style: widget.settings.wallpaper,
+            systemWallpaper: widget.systemWallpaper,
+          ),
+          _Backdrop(mode: widget.mode, wallpaper: widget.settings.wallpaper),
+          SafeArea(
+            child: Column(
+              children: [
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 12, 16, 10),
+                  child: Row(
+                    children: [
+                      IconButton.filledTonal(
+                        onPressed: () => Navigator.pop(context),
+                        icon: const Icon(Icons.arrow_back_rounded),
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Text(
+                          '${widget.mode.label} app drawer',
+                          style: TextStyle(
+                            color: foreground,
+                            fontSize: 20,
+                            fontWeight: FontWeight.w800,
+                          ),
+                        ),
+                      ),
+                      IconButton.filledTonal(
+                        onPressed: widget.openCustomizer,
+                        icon: const Icon(Icons.tune_rounded),
+                      ),
+                    ],
+                  ),
+                ),
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(18, 4, 18, 12),
+                  child: TextField(
+                    controller: _searchController,
+                    onChanged: (_) => setState(() {}),
+                    style: TextStyle(color: foreground),
+                    decoration: InputDecoration(
+                      hintText: 'Search apps',
+                      prefixIcon: const Icon(Icons.search_rounded),
+                      filled: true,
+                      fillColor: Colors.white.withValues(alpha: 0.12),
+                      border: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(22),
+                        borderSide: BorderSide.none,
+                      ),
+                    ),
+                  ),
+                ),
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 20),
+                  child: Row(
+                    children: [
+                      Text(
+                        '${filtered.length} apps',
+                        style: TextStyle(
+                          color: foreground.withValues(alpha: 0.72),
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                      const Spacer(),
+                      Text(
+                        'Long-press for actions',
+                        style: TextStyle(
+                          color: foreground.withValues(alpha: 0.54),
+                          fontSize: 12,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 12),
+                Expanded(
+                  child: GridView.builder(
+                    padding: const EdgeInsets.fromLTRB(18, 0, 18, 30),
+                    gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                      crossAxisCount: widget.settings.drawerColumns,
+                      mainAxisSpacing: 18,
+                      crossAxisSpacing: 12,
+                      childAspectRatio:
+                          widget.settings.compactDrawer ? 0.76 : 0.68,
+                    ),
+                    itemCount: filtered.length,
+                    itemBuilder: (context, index) {
+                      final app = filtered[index];
+                      return _DrawerAppTile(
+                        app: app,
+                        isPinned: widget.isPinned(app),
+                        darkLabels: darkOnLight,
+                        iconSize: 58 * widget.settings.iconScale,
+                        labelSize: 11 * widget.settings.labelScale,
+                        showLabel: widget.settings.showLabels,
+                        onTap: () => widget.launchApp(app.packageName),
+                        onAddToHome: () async {
+                          final messenger = ScaffoldMessenger.of(context);
+                          await widget.addToHome(app.packageName);
+                          if (mounted) {
+                            messenger.showSnackBar(
+                              SnackBar(content: Text('${app.name} added')),
+                            );
+                          }
+                        },
+                        onLongPress: () => widget.openAppActions(app),
+                      );
+                    },
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _DrawerAppTile extends StatelessWidget {
+  const _DrawerAppTile({
+    required this.app,
+    required this.isPinned,
+    required this.darkLabels,
+    required this.iconSize,
+    required this.labelSize,
+    required this.showLabel,
+    required this.onTap,
+    required this.onAddToHome,
+    required this.onLongPress,
+  });
+
+  final AppInfo app;
+  final bool isPinned;
+  final bool darkLabels;
+  final double iconSize;
+  final double labelSize;
+  final bool showLabel;
+  final VoidCallback onTap;
+  final VoidCallback onAddToHome;
+  final VoidCallback onLongPress;
+
+  @override
+  Widget build(BuildContext context) {
+    return Stack(
+      clipBehavior: Clip.none,
+      children: [
+        Positioned.fill(
+          child: _AppTile(
+            app: app,
+            iconSize: iconSize,
+            labelSize: labelSize,
+            showLabel: showLabel,
+            darkLabels: darkLabels,
+            onTap: onTap,
+            onLongPress: onLongPress,
+          ),
+        ),
+        Positioned(
+          top: -6,
+          right: 4,
+          child: GestureDetector(
+            onTap: onAddToHome,
+            child: Container(
+              width: 26,
+              height: 26,
+              decoration: BoxDecoration(
+                color: isPinned ? const Color(0xFFB8E36A) : Colors.white,
+                shape: BoxShape.circle,
+                boxShadow: [
+                  BoxShadow(
+                    color: Colors.black.withValues(alpha: 0.18),
+                    blurRadius: 10,
+                  ),
+                ],
+              ),
+              child: Icon(
+                isPinned ? Icons.check_rounded : Icons.add_rounded,
+                color: const Color(0xFF0E172C),
+                size: 18,
+              ),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
 class _ActionTile extends StatelessWidget {
   const _ActionTile({
     required this.icon,
@@ -1533,7 +2182,7 @@ class _AppTile extends StatelessWidget {
     required this.labelSize,
     required this.showLabel,
     required this.onTap,
-    required this.onLongPress,
+    this.onLongPress,
     this.darkLabels = false,
   });
 
@@ -1542,7 +2191,7 @@ class _AppTile extends StatelessWidget {
   final double labelSize;
   final bool showLabel;
   final VoidCallback onTap;
-  final VoidCallback onLongPress;
+  final VoidCallback? onLongPress;
   final bool darkLabels;
 
   @override
@@ -1679,6 +2328,598 @@ class _AppIconState extends State<_AppIcon> {
   }
 }
 
+class LauncherPageLayout {
+  LauncherPageLayout({List<String?>? packages})
+    : packages = packages ?? List<String?>.filled(24, null);
+
+  final List<String?> packages;
+
+  factory LauncherPageLayout.empty() => LauncherPageLayout();
+
+  static List<LauncherPageLayout> defaults({int pageCount = 3}) {
+    return List.generate(pageCount, (_) => LauncherPageLayout.empty());
+  }
+
+  static List<LauncherPageLayout> listFromPrefs(
+    String? raw, {
+    required int pageCount,
+  }) {
+    if (raw == null || raw.isEmpty) {
+      return defaults(pageCount: pageCount);
+    }
+
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is! List) return defaults(pageCount: pageCount);
+      final pages =
+          decoded
+              .whereType<Map<String, Object?>>()
+              .map(LauncherPageLayout.fromJson)
+              .toList();
+      return pages.isEmpty ? defaults(pageCount: pageCount) : pages;
+    } catch (_) {
+      return defaults(pageCount: pageCount);
+    }
+  }
+
+  factory LauncherPageLayout.fromJson(Map<String, Object?> json) {
+    final rawPackages = json['packages'];
+    final packages =
+        rawPackages is List
+            ? rawPackages
+                .map((value) => value is String ? value : null)
+                .toList()
+            : List<String?>.filled(24, null);
+    return LauncherPageLayout(packages: packages);
+  }
+
+  Map<String, Object?> toJson() => {'packages': packages};
+
+  LauncherPageLayout copy() => LauncherPageLayout(packages: [...packages]);
+
+  void ensureSlot(int slotIndex) {
+    while (packages.length <= slotIndex) {
+      packages.add(null);
+    }
+  }
+
+  void removePackage(String packageName) {
+    for (var i = 0; i < packages.length; i++) {
+      if (packages[i] == packageName) {
+        packages[i] = null;
+      }
+    }
+  }
+
+  int firstEmptySlot({required int limit}) {
+    for (var i = 0; i < limit; i++) {
+      ensureSlot(i);
+      if (packages[i] == null) return i;
+    }
+    return -1;
+  }
+}
+
+class LauncherDragPayload {
+  const LauncherDragPayload({required this.packageName});
+
+  final String packageName;
+}
+
+class _WorkspacePager extends StatelessWidget {
+  const _WorkspacePager({
+    required this.mode,
+    required this.scope,
+    required this.darkOnLight,
+  });
+
+  final LauncherMode mode;
+  final LauncherEngineScope scope;
+  final bool darkOnLight;
+
+  @override
+  Widget build(BuildContext context) {
+    final totalPages = scope.workspacePages.length + 2;
+    return Column(
+      children: [
+        Expanded(
+          child: PageView.builder(
+            controller: scope.pageController,
+            onPageChanged: scope.onPageChanged,
+            itemCount: totalPages,
+            itemBuilder: (context, index) {
+              if (index == 0) {
+                return _AssistantPage(
+                  mode: mode,
+                  scope: scope,
+                  darkOnLight: darkOnLight,
+                );
+              }
+              if (index == totalPages - 1) {
+                return _WorkspaceEndPage(
+                  mode: mode,
+                  scope: scope,
+                  darkOnLight: darkOnLight,
+                );
+              }
+
+              return _WorkspaceGridPage(
+                mode: mode,
+                scope: scope,
+                pageIndex: index - 1,
+                darkOnLight: darkOnLight,
+              );
+            },
+          ),
+        ),
+        _PageDots(
+          index: scope.pageIndex,
+          count: totalPages,
+          darkOnLight: darkOnLight,
+        ),
+      ],
+    );
+  }
+}
+
+class _WorkspaceGridPage extends StatelessWidget {
+  const _WorkspaceGridPage({
+    required this.mode,
+    required this.scope,
+    required this.pageIndex,
+    required this.darkOnLight,
+  });
+
+  final LauncherMode mode;
+  final LauncherEngineScope scope;
+  final int pageIndex;
+  final bool darkOnLight;
+
+  @override
+  Widget build(BuildContext context) {
+    final page = scope.workspacePages[pageIndex];
+    final crossAxisCount = switch (mode) {
+      LauncherMode.nebula => scope.settings.homeColumns,
+      LauncherMode.levi => 2,
+      LauncherMode.hios => 4,
+    };
+    final childAspectRatio = switch (mode) {
+      LauncherMode.nebula => 0.74,
+      LauncherMode.levi => 1.18,
+      LauncherMode.hios => 0.78,
+    };
+
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(18, 12, 18, 12),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              _SectionLabel('Page ${pageIndex + 1}', darkOnLight: darkOnLight),
+              const Spacer(),
+              IconButton(
+                tooltip: 'Remove page',
+                onPressed:
+                    scope.workspacePages.length <= 1
+                        ? null
+                        : scope.removeCurrentWorkspacePage,
+                icon: Icon(
+                  Icons.delete_outline_rounded,
+                  color: darkOnLight ? const Color(0xFF0E172C) : Colors.white,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          Expanded(
+            child: GridView.builder(
+              physics: const NeverScrollableScrollPhysics(),
+              itemCount: scope.slotCount,
+              gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                crossAxisCount: crossAxisCount,
+                mainAxisSpacing: mode == LauncherMode.levi ? 12 : 16,
+                crossAxisSpacing: mode == LauncherMode.levi ? 12 : 10,
+                childAspectRatio: childAspectRatio,
+              ),
+              itemBuilder: (context, slotIndex) {
+                final packageName =
+                    slotIndex < page.packages.length
+                        ? page.packages[slotIndex]
+                        : null;
+                final app =
+                    packageName == null
+                        ? null
+                        : scope.appByPackage[packageName];
+
+                return _WorkspaceSlot(
+                  app: app,
+                  mode: mode,
+                  pageIndex: pageIndex,
+                  slotIndex: slotIndex,
+                  darkOnLight: darkOnLight,
+                  editing: scope.editing,
+                  settings: scope.settings,
+                  onMove: scope.moveAppToSlot,
+                  onRemove: scope.removeAppFromWorkspace,
+                  onLaunch: scope.launchApp,
+                  onActions: scope.openAppActions,
+                );
+              },
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _WorkspaceSlot extends StatelessWidget {
+  const _WorkspaceSlot({
+    required this.app,
+    required this.mode,
+    required this.pageIndex,
+    required this.slotIndex,
+    required this.darkOnLight,
+    required this.editing,
+    required this.settings,
+    required this.onMove,
+    required this.onRemove,
+    required this.onLaunch,
+    required this.onActions,
+  });
+
+  final AppInfo? app;
+  final LauncherMode mode;
+  final int pageIndex;
+  final int slotIndex;
+  final bool darkOnLight;
+  final bool editing;
+  final LauncherSettings settings;
+  final Future<void> Function({
+    required String packageName,
+    required int pageIndex,
+    required int slotIndex,
+  })
+  onMove;
+  final Future<void> Function(String packageName) onRemove;
+  final Future<void> Function(String packageName) onLaunch;
+  final Future<void> Function(AppInfo app) onActions;
+
+  @override
+  Widget build(BuildContext context) {
+    final borderColor =
+        darkOnLight
+            ? const Color(0xFF0E172C).withValues(alpha: 0.08)
+            : Colors.white.withValues(alpha: 0.08);
+
+    return DragTarget<LauncherDragPayload>(
+      onAcceptWithDetails:
+          (details) => onMove(
+            packageName: details.data.packageName,
+            pageIndex: pageIndex,
+            slotIndex: slotIndex,
+          ),
+      builder: (context, candidates, rejected) {
+        final hovering = candidates.isNotEmpty;
+        Widget child;
+        if (app == null) {
+          child = AnimatedContainer(
+            duration: const Duration(milliseconds: 160),
+            decoration: BoxDecoration(
+              color:
+                  hovering
+                      ? Colors.white.withValues(alpha: 0.18)
+                      : Colors.white.withValues(alpha: 0.045),
+              borderRadius: BorderRadius.circular(
+                mode == LauncherMode.hios ? 8 : 18,
+              ),
+              border: Border.all(
+                color:
+                    hovering
+                        ? Colors.white.withValues(alpha: 0.38)
+                        : borderColor,
+              ),
+            ),
+            child: Center(
+              child: Icon(
+                editing ? Icons.drag_indicator_rounded : Icons.add_rounded,
+                color:
+                    darkOnLight
+                        ? const Color(0xFF0E172C).withValues(alpha: 0.28)
+                        : Colors.white.withValues(alpha: 0.24),
+              ),
+            ),
+          );
+        } else {
+          child = Stack(
+            clipBehavior: Clip.none,
+            children: [
+              Positioned.fill(
+                child: LongPressDraggable<LauncherDragPayload>(
+                  data: LauncherDragPayload(packageName: app!.packageName),
+                  feedback: Material(
+                    color: Colors.transparent,
+                    child: _AppIcon(
+                      packageName: app!.packageName,
+                      size: 64 * settings.iconScale,
+                    ),
+                  ),
+                  childWhenDragging: Opacity(
+                    opacity: 0.24,
+                    child: _buildApp(),
+                  ),
+                  child: _buildApp(),
+                ),
+              ),
+              if (editing)
+                Positioned(
+                  top: -6,
+                  right: -2,
+                  child: GestureDetector(
+                    onTap: () => onRemove(app!.packageName),
+                    child: Container(
+                      width: 24,
+                      height: 24,
+                      decoration: const BoxDecoration(
+                        color: Color(0xFFFF6B6B),
+                        shape: BoxShape.circle,
+                      ),
+                      child: const Icon(
+                        Icons.remove_rounded,
+                        color: Colors.white,
+                        size: 16,
+                      ),
+                    ),
+                  ),
+                ),
+            ],
+          );
+        }
+
+        return AnimatedScale(
+          scale: hovering ? 0.96 : 1,
+          duration: const Duration(milliseconds: 160),
+          child: child,
+        );
+      },
+    );
+  }
+
+  Widget _buildApp() {
+    if (mode == LauncherMode.levi) {
+      return _LeviListTile(
+        app: app!,
+        subtitle: editing ? 'Long-press and drag to move' : 'Tap to open',
+        onTap:
+            editing ? () => onActions(app!) : () => onLaunch(app!.packageName),
+      );
+    }
+
+    return _AppTile(
+      app: app!,
+      iconSize: (mode == LauncherMode.hios ? 56 : 60) * settings.iconScale,
+      labelSize: (mode == LauncherMode.hios ? 10.5 : 11) * settings.labelScale,
+      showLabel: settings.showLabels,
+      darkLabels: darkOnLight,
+      onTap:
+          editing ? () => onActions(app!) : () => onLaunch(app!.packageName),
+    );
+  }
+}
+
+class _AssistantPage extends StatelessWidget {
+  const _AssistantPage({
+    required this.mode,
+    required this.scope,
+    required this.darkOnLight,
+  });
+
+  final LauncherMode mode;
+  final LauncherEngineScope scope;
+  final bool darkOnLight;
+
+  @override
+  Widget build(BuildContext context) {
+    final fg = darkOnLight ? const Color(0xFF0E172C) : Colors.white;
+    return ListView(
+      padding: const EdgeInsets.fromLTRB(18, 12, 18, 20),
+      children: [
+        _SectionLabel('Page -1', darkOnLight: darkOnLight),
+        const SizedBox(height: 12),
+        GestureDetector(
+          onTap: scope.openDrawer,
+          child: _SearchCard(
+            icon: Icons.search_rounded,
+            hint:
+                mode == LauncherMode.levi
+                    ? 'Type to cut through apps'
+                    : 'Search apps and recent launches',
+            dense: mode == LauncherMode.levi,
+          ),
+        ),
+        const SizedBox(height: 18),
+        Container(
+          padding: const EdgeInsets.all(18),
+          decoration: BoxDecoration(
+            color:
+                darkOnLight
+                    ? Colors.white.withValues(alpha: 0.86)
+                    : Colors.white.withValues(alpha: 0.08),
+            borderRadius: BorderRadius.circular(
+              mode == LauncherMode.hios ? 8 : 24,
+            ),
+            border: Border.all(color: Colors.white.withValues(alpha: 0.08)),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Icon(Icons.manage_search_rounded, color: fg),
+              const SizedBox(height: 12),
+              Text(
+                mode == LauncherMode.hios ? 'Smart hub' : 'Recent and search',
+                style: TextStyle(
+                  color: fg,
+                  fontSize: 20,
+                  fontWeight: FontWeight.w800,
+                ),
+              ),
+              const SizedBox(height: 12),
+              Wrap(
+                spacing: 10,
+                runSpacing: 10,
+                children: [
+                  _MiniStatChip(
+                    label: 'Apps',
+                    value: '${scope.apps.length}',
+                    darkOnLight: darkOnLight,
+                  ),
+                  _MiniStatChip(
+                    label: 'Home',
+                    value: '${scope.pinnedApps.length}',
+                    darkOnLight: darkOnLight,
+                  ),
+                  _MiniStatChip(
+                    label: 'Pages',
+                    value: '${scope.workspacePages.length}',
+                    darkOnLight: darkOnLight,
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 18),
+        _SectionLabel('Recent style picks', darkOnLight: darkOnLight),
+        const SizedBox(height: 12),
+        for (final app in scope.apps.take(4))
+          Padding(
+            padding: const EdgeInsets.only(bottom: 10),
+            child: _HiOSSuggestionTile(
+              app: app,
+              onTap: () => scope.launchApp(app.packageName),
+              onLongPress: () => scope.openAppActions(app),
+            ),
+          ),
+      ],
+    );
+  }
+}
+
+class _WorkspaceEndPage extends StatelessWidget {
+  const _WorkspaceEndPage({
+    required this.mode,
+    required this.scope,
+    required this.darkOnLight,
+  });
+
+  final LauncherMode mode;
+  final LauncherEngineScope scope;
+  final bool darkOnLight;
+
+  @override
+  Widget build(BuildContext context) {
+    final fg = darkOnLight ? const Color(0xFF0E172C) : Colors.white;
+    return ListView(
+      padding: const EdgeInsets.fromLTRB(18, 12, 18, 20),
+      children: [
+        _SectionLabel('Last page', darkOnLight: darkOnLight),
+        const SizedBox(height: 12),
+        Container(
+          padding: const EdgeInsets.all(20),
+          decoration: BoxDecoration(
+            color:
+                darkOnLight
+                    ? Colors.white.withValues(alpha: 0.88)
+                    : Colors.white.withValues(alpha: 0.08),
+            borderRadius: BorderRadius.circular(
+              mode == LauncherMode.hios ? 8 : 26,
+            ),
+            border: Border.all(color: Colors.white.withValues(alpha: 0.08)),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Icon(Icons.view_carousel_rounded, color: fg, size: 34),
+              const SizedBox(height: 14),
+              Text(
+                'Home manager',
+                style: TextStyle(
+                  color: fg,
+                  fontSize: 24,
+                  fontWeight: FontWeight.w800,
+                ),
+              ),
+              const SizedBox(height: 10),
+              Text(
+                'Add another home page, open the full app drawer, or change the launcher engine and wallpaper.',
+                style: TextStyle(
+                  color: fg.withValues(alpha: 0.68),
+                  height: 1.4,
+                ),
+              ),
+              const SizedBox(height: 18),
+              FilledButton.icon(
+                onPressed: scope.addWorkspacePage,
+                icon: const Icon(Icons.add_rounded),
+                label: const Text('Add home page'),
+              ),
+              const SizedBox(height: 10),
+              OutlinedButton.icon(
+                onPressed: scope.openDrawer,
+                icon: const Icon(Icons.apps_rounded),
+                label: const Text('Open app drawer'),
+              ),
+              const SizedBox(height: 10),
+              OutlinedButton.icon(
+                onPressed: scope.openCustomizer,
+                icon: const Icon(Icons.wallpaper_rounded),
+                label: const Text('Launcher and wallpaper'),
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class _PageDots extends StatelessWidget {
+  const _PageDots({
+    required this.index,
+    required this.count,
+    required this.darkOnLight,
+  });
+
+  final int index;
+  final int count;
+  final bool darkOnLight;
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(0, 4, 0, 10),
+      child: Row(
+        mainAxisAlignment: MainAxisAlignment.center,
+        children: [
+          for (var i = 0; i < count; i++)
+            AnimatedContainer(
+              duration: const Duration(milliseconds: 180),
+              width: i == index ? 22 : 7,
+              height: 7,
+              margin: const EdgeInsets.symmetric(horizontal: 3),
+              decoration: BoxDecoration(
+                color: (darkOnLight ? const Color(0xFF0E172C) : Colors.white)
+                    .withValues(alpha: i == index ? 0.78 : 0.28),
+                borderRadius: BorderRadius.circular(999),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
 typedef ModeSwitcherBuilder = Widget Function({bool compact});
 typedef LoadingContentBuilder =
     Widget Function({required Widget content, bool darkOnLight});
@@ -1689,12 +2930,27 @@ class LauncherEngineScope {
     required this.now,
     required this.apps,
     required this.loading,
+    required this.appByPackage,
     required this.pinnedApps,
     required this.dockApps,
     required this.homeApps,
     required this.leviQuickApps,
     required this.hiosSuggestions,
+    required this.editing,
+    required this.workspacePages,
+    required this.pageController,
+    required this.pageIndex,
+    required this.slotCount,
+    required this.onPageChanged,
+    required this.moveAppToSlot,
+    required this.removeAppFromWorkspace,
+    required this.addWorkspacePage,
+    required this.removeCurrentWorkspacePage,
     required this.openDrawer,
+    required this.openHomeEditor,
+    required this.openWallpaperPicker,
+    required this.enterEditMode,
+    required this.exitEditMode,
     required this.openCustomizer,
     required this.launchApp,
     required this.openAppActions,
@@ -1706,12 +2962,32 @@ class LauncherEngineScope {
   final DateTime now;
   final List<AppInfo> apps;
   final bool loading;
+  final Map<String, AppInfo> appByPackage;
   final List<AppInfo> pinnedApps;
   final List<AppInfo> dockApps;
   final List<AppInfo> homeApps;
   final List<AppInfo> leviQuickApps;
   final List<AppInfo> hiosSuggestions;
+  final bool editing;
+  final List<LauncherPageLayout> workspacePages;
+  final PageController pageController;
+  final int pageIndex;
+  final int slotCount;
+  final ValueChanged<int> onPageChanged;
+  final Future<void> Function({
+    required String packageName,
+    required int pageIndex,
+    required int slotIndex,
+  })
+  moveAppToSlot;
+  final Future<void> Function(String packageName) removeAppFromWorkspace;
+  final Future<void> Function() addWorkspacePage;
+  final Future<void> Function() removeCurrentWorkspacePage;
   final Future<void> Function() openDrawer;
+  final Future<void> Function() openHomeEditor;
+  final Future<void> Function() openWallpaperPicker;
+  final VoidCallback enterEditMode;
+  final VoidCallback exitEditMode;
   final Future<void> Function() openCustomizer;
   final Future<void> Function(String packageName) launchApp;
   final Future<void> Function(AppInfo app) openAppActions;
@@ -1737,116 +3013,87 @@ class NebulaLauncherEngine extends LauncherEngine {
     final timeLabel = DateFormat('HH:mm').format(scope.now);
     final dateLabel = DateFormat('EEEE, d MMMM').format(scope.now);
 
-    return ListView(
-      physics: const AlwaysScrollableScrollPhysics(),
-      padding: const EdgeInsets.fromLTRB(20, 12, 20, 24),
+    return Column(
       children: [
-        Row(
-          children: [
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
+        Padding(
+          padding: const EdgeInsets.fromLTRB(20, 12, 20, 10),
+          child: Column(
+            children: [
+              Row(
                 children: [
-                  Text(
-                    timeLabel,
-                    style: const TextStyle(
-                      fontSize: 54,
-                      height: 0.95,
-                      fontWeight: FontWeight.w700,
-                      letterSpacing: -2,
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          timeLabel,
+                          style: const TextStyle(
+                            fontSize: 50,
+                            height: 0.95,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                        const SizedBox(height: 4),
+                        Text(
+                          dateLabel,
+                          style: TextStyle(
+                            fontSize: 15,
+                            color: Colors.white.withValues(alpha: 0.72),
+                            fontWeight: FontWeight.w500,
+                          ),
+                        ),
+                      ],
                     ),
                   ),
-                  const SizedBox(height: 4),
-                  Text(
-                    dateLabel,
-                    style: TextStyle(
-                      fontSize: 15,
-                      color: Colors.white.withValues(alpha: 0.72),
-                      fontWeight: FontWeight.w500,
-                    ),
+                  IconButton.filledTonal(
+                    onPressed: scope.openCustomizer,
+                    icon: const Icon(Icons.tune_rounded),
                   ),
                 ],
               ),
-            ),
-            IconButton.filledTonal(
-              onPressed: scope.openCustomizer,
-              icon: const Icon(Icons.tune_rounded),
-            ),
-          ],
-        ),
-        const SizedBox(height: 18),
-        GestureDetector(
-          onTap: scope.openDrawer,
-          child: const _SearchCard(
-            icon: Icons.search_rounded,
-            hint: 'Search apps',
+              const SizedBox(height: 14),
+              GestureDetector(
+                onTap: scope.openDrawer,
+                child: const _SearchCard(
+                  icon: Icons.search_rounded,
+                  hint: 'Search apps',
+                ),
+              ),
+              const SizedBox(height: 12),
+              scope.buildModeSwitcherBar(compact: true),
+            ],
           ),
         ),
-        const SizedBox(height: 18),
-        scope.buildModeSwitcherBar(compact: true),
-        const SizedBox(height: 22),
-        _HeroCard(
-          title: 'Nebula launcher',
-          body:
-              'The original moody launcher in this app. Glass surfaces, fast drawer access, and a focused pinned-home layout.',
-          icon: Icons.auto_awesome_rounded,
-          onPrimaryTap: scope.openDrawer,
-          onSecondaryTap: scope.openCustomizer,
-        ),
-        const SizedBox(height: 24),
-        const _SectionLabel('Pinned Home'),
-        const SizedBox(height: 12),
-        scope.buildLoadingOrContent(
-          content: GridView.builder(
-            shrinkWrap: true,
-            physics: const NeverScrollableScrollPhysics(),
-            itemCount: scope.homeApps.length,
-            gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-              crossAxisCount: scope.settings.homeColumns,
-              mainAxisSpacing: 18,
-              crossAxisSpacing: 14,
-              childAspectRatio: 0.72,
+        Expanded(
+          child: scope.buildLoadingOrContent(
+            content: _WorkspacePager(
+              mode: LauncherMode.nebula,
+              scope: scope,
+              darkOnLight: false,
             ),
-            itemBuilder: (context, index) {
-              final app = scope.homeApps[index];
-              return _AppTile(
-                app: app,
-                iconSize: 62 * scope.settings.iconScale,
-                labelSize: 11 * scope.settings.labelScale,
-                showLabel: scope.settings.showLabels,
-                onTap: () => scope.launchApp(app.packageName),
-                onLongPress: () => scope.openAppActions(app),
-              );
-            },
           ),
         ),
-        const SizedBox(height: 24),
-        _DockContainer(
-          child: Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children:
-                scope.dockApps
-                    .map(
-                      (app) => Expanded(
-                        child: Center(
-                          child: _IconButtonTile(
-                            app: app,
-                            size: 58 * scope.settings.iconScale,
-                            onTap: () => scope.launchApp(app.packageName),
-                            onLongPress: () => scope.openAppActions(app),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(20, 0, 20, 16),
+          child: _DockContainer(
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children:
+                  scope.dockApps
+                      .map(
+                        (app) => Expanded(
+                          child: Center(
+                            child: _IconButtonTile(
+                              app: app,
+                              size: 56 * scope.settings.iconScale,
+                              onTap: () => scope.launchApp(app.packageName),
+                              onLongPress: () => scope.openAppActions(app),
+                            ),
                           ),
                         ),
-                      ),
-                    )
-                    .toList(),
-          ),
-        ),
-        const SizedBox(height: 12),
-        Center(
-          child: TextButton.icon(
-            onPressed: scope.openDrawer,
-            icon: const Icon(Icons.keyboard_arrow_up_rounded),
-            label: const Text('Open drawer'),
+                      )
+                      .toList(),
+            ),
           ),
         ),
       ],
@@ -1865,145 +3112,85 @@ class LeviLauncherEngine extends LauncherEngine {
     final timeLabel = DateFormat('HH:mm').format(scope.now);
     final dateLabel = DateFormat('EEE, d MMM').format(scope.now).toUpperCase();
 
-    return ListView(
-      physics: const AlwaysScrollableScrollPhysics(),
-      padding: const EdgeInsets.fromLTRB(20, 16, 20, 24),
+    return Column(
       children: [
-        Row(
-          children: [
-            Expanded(
-              child: Text(
-                'Levi',
-                style: TextStyle(
-                  fontSize: 15,
-                  letterSpacing: 3,
-                  fontWeight: FontWeight.w700,
-                  color: Colors.white.withValues(alpha: 0.72),
-                ),
-              ),
-            ),
-            IconButton(
-              onPressed: scope.openCustomizer,
-              icon: const Icon(Icons.tune_rounded),
-            ),
-          ],
-        ),
-        const SizedBox(height: 18),
-        Text(
-          timeLabel,
-          style: const TextStyle(
-            fontSize: 68,
-            fontWeight: FontWeight.w700,
-            height: 0.92,
-            letterSpacing: -3,
-          ),
-        ),
-        const SizedBox(height: 8),
-        Text(
-          dateLabel,
-          style: TextStyle(
-            fontSize: 14,
-            letterSpacing: 1.6,
-            color: Colors.white.withValues(alpha: 0.62),
-          ),
-        ),
-        const SizedBox(height: 20),
-        scope.buildModeSwitcherBar(compact: true),
-        const SizedBox(height: 20),
-        GestureDetector(
-          onTap: scope.openDrawer,
-          child: const _SearchCard(
-            icon: Icons.drag_handle_rounded,
-            hint: 'Pull focus, open drawer',
-            dense: true,
-          ),
-        ),
-        const SizedBox(height: 20),
-        Container(
-          padding: const EdgeInsets.all(18),
-          decoration: BoxDecoration(
-            color: Colors.white.withValues(alpha: 0.04),
-            borderRadius: BorderRadius.circular(26),
-            border: Border.all(color: Colors.white.withValues(alpha: 0.08)),
-          ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(20, 16, 20, 8),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Text(
-                'Today',
-                style: TextStyle(
-                  fontSize: 13,
-                  letterSpacing: 1.2,
-                  fontWeight: FontWeight.w700,
-                  color: Colors.white.withValues(alpha: 0.58),
-                ),
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      'Levi',
+                      style: TextStyle(
+                        fontSize: 15,
+                        letterSpacing: 3,
+                        fontWeight: FontWeight.w700,
+                        color: Colors.white.withValues(alpha: 0.72),
+                      ),
+                    ),
+                  ),
+                  IconButton(
+                    onPressed: scope.openCustomizer,
+                    icon: const Icon(Icons.tune_rounded),
+                  ),
+                ],
               ),
               const SizedBox(height: 12),
-              const Text(
-                'A quieter launcher surface with fewer visual interruptions.',
-                style: TextStyle(
-                  fontSize: 20,
+              Text(
+                timeLabel,
+                style: const TextStyle(
+                  fontSize: 60,
                   fontWeight: FontWeight.w700,
-                  height: 1.15,
+                  height: 0.92,
+                ),
+              ),
+              const SizedBox(height: 8),
+              Text(
+                dateLabel,
+                style: TextStyle(
+                  fontSize: 14,
+                  letterSpacing: 1.6,
+                  color: Colors.white.withValues(alpha: 0.62),
                 ),
               ),
               const SizedBox(height: 14),
-              Wrap(
-                spacing: 10,
-                runSpacing: 10,
-                children: [
-                  _MiniStatChip(
-                    label: 'Pinned',
-                    value: '${scope.pinnedApps.length}',
-                  ),
-                  _MiniStatChip(
-                    label: 'Installed',
-                    value: '${scope.apps.length}',
-                  ),
-                  _MiniStatChip(label: 'Engine', value: 'Levi'),
-                ],
-              ),
+              scope.buildModeSwitcherBar(compact: true),
             ],
           ),
         ),
-        const SizedBox(height: 24),
-        const _SectionLabel('Priority apps'),
-        const SizedBox(height: 12),
-        scope.buildLoadingOrContent(
-          content: Column(
+        Expanded(
+          child: scope.buildLoadingOrContent(
+            content: _WorkspacePager(
+              mode: LauncherMode.levi,
+              scope: scope,
+              darkOnLight: false,
+            ),
+          ),
+        ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(20, 0, 20, 16),
+          child: Row(
             children: [
-              for (final app in scope.leviQuickApps)
-                Padding(
-                  padding: const EdgeInsets.only(bottom: 10),
-                  child: _LeviListTile(
-                    app: app,
-                    subtitle: app.packageName,
-                    onTap: () => scope.launchApp(app.packageName),
-                    onLongPress: () => scope.openAppActions(app),
-                  ),
+              Expanded(
+                child: OutlinedButton.icon(
+                  onPressed: scope.openDrawer,
+                  icon: const Icon(Icons.apps_rounded),
+                  label: const Text('All apps'),
                 ),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: FilledButton.icon(
+                  onPressed: scope.openCustomizer,
+                  icon: const Icon(Icons.wallpaper_rounded),
+                  label: const Text('Setup'),
+                ),
+              ),
             ],
           ),
-        ),
-        const SizedBox(height: 14),
-        Row(
-          children: [
-            Expanded(
-              child: OutlinedButton.icon(
-                onPressed: scope.openDrawer,
-                icon: const Icon(Icons.apps_rounded),
-                label: const Text('All apps'),
-              ),
-            ),
-            const SizedBox(width: 12),
-            Expanded(
-              child: FilledButton.icon(
-                onPressed: scope.openCustomizer,
-                icon: const Icon(Icons.swap_horiz_rounded),
-                label: const Text('Switch engine'),
-              ),
-            ),
-          ],
         ),
       ],
     );
@@ -2021,221 +3208,114 @@ class HiOSLauncherEngine extends LauncherEngine {
     final timeLabel = DateFormat('h:mm a').format(scope.now);
     final dateLabel = DateFormat('EEEE, MMM d').format(scope.now);
 
-    return ListView(
-      physics: const AlwaysScrollableScrollPhysics(),
-      padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
+    return Column(
       children: [
-        Container(
-          padding: const EdgeInsets.fromLTRB(18, 18, 18, 20),
-          decoration: BoxDecoration(
-            gradient: const LinearGradient(
-              begin: Alignment.topLeft,
-              end: Alignment.bottomRight,
-              colors: [Color(0xFF2D8CFF), Color(0xFF4B56F0), Color(0xFF0EA5A4)],
-            ),
-            borderRadius: BorderRadius.circular(30),
-            boxShadow: [
-              BoxShadow(
-                color: const Color(0xFF2B6AF4).withValues(alpha: 0.28),
-                blurRadius: 30,
-                offset: const Offset(0, 18),
-              ),
-            ],
-          ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
-                children: [
-                  const Icon(Icons.wb_sunny_rounded, color: Colors.white),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: Text(
-                      'HiOS style',
-                      style: TextStyle(
-                        fontSize: 14,
-                        fontWeight: FontWeight.w700,
-                        color: Colors.white.withValues(alpha: 0.9),
-                      ),
-                    ),
-                  ),
-                  IconButton(
-                    onPressed: scope.openCustomizer,
-                    icon: const Icon(Icons.tune_rounded, color: Colors.white),
-                  ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 12, 16, 10),
+          child: Container(
+            padding: const EdgeInsets.fromLTRB(16, 14, 16, 16),
+            decoration: BoxDecoration(
+              gradient: const LinearGradient(
+                begin: Alignment.topLeft,
+                end: Alignment.bottomRight,
+                colors: [
+                  Color(0xFF2D8CFF),
+                  Color(0xFF4B56F0),
+                  Color(0xFF0EA5A4),
                 ],
               ),
-              const SizedBox(height: 12),
-              Text(
-                timeLabel,
-                style: const TextStyle(
-                  fontSize: 40,
-                  fontWeight: FontWeight.w800,
-                  height: 1,
+              borderRadius: BorderRadius.circular(8),
+              boxShadow: [
+                BoxShadow(
+                  color: const Color(0xFF2B6AF4).withValues(alpha: 0.22),
+                  blurRadius: 24,
+                  offset: const Offset(0, 12),
                 ),
-              ),
-              const SizedBox(height: 6),
-              Text(
-                dateLabel,
-                style: TextStyle(
-                  fontSize: 14,
-                  color: Colors.white.withValues(alpha: 0.86),
-                ),
-              ),
-              const SizedBox(height: 18),
-              GestureDetector(
-                onTap: scope.openDrawer,
-                child: Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 16,
-                    vertical: 14,
-                  ),
-                  decoration: BoxDecoration(
-                    color: Colors.white.withValues(alpha: 0.18),
-                    borderRadius: BorderRadius.circular(18),
-                  ),
-                  child: Row(
-                    children: [
-                      const Icon(Icons.search_rounded, color: Colors.white),
-                      const SizedBox(width: 10),
-                      Text(
-                        'Search apps, games, tools',
-                        style: TextStyle(
-                          color: Colors.white.withValues(alpha: 0.92),
+              ],
+            ),
+            child: Column(
+              children: [
+                Row(
+                  children: [
+                    const Icon(Icons.wb_sunny_rounded, color: Colors.white),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        timeLabel,
+                        style: const TextStyle(
+                          fontSize: 26,
+                          fontWeight: FontWeight.w800,
+                          height: 1,
                         ),
                       ),
-                    ],
-                  ),
+                    ),
+                    IconButton(
+                      onPressed: scope.openCustomizer,
+                      icon: const Icon(Icons.tune_rounded, color: Colors.white),
+                    ),
+                  ],
                 ),
-              ),
-            ],
+                const SizedBox(height: 8),
+                Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        dateLabel,
+                        style: TextStyle(
+                          fontSize: 13,
+                          color: Colors.white.withValues(alpha: 0.86),
+                        ),
+                      ),
+                    ),
+                    TextButton.icon(
+                      onPressed: scope.openDrawer,
+                      icon: const Icon(Icons.apps_rounded, color: Colors.white),
+                      label: const Text(
+                        'Drawer',
+                        style: TextStyle(color: Colors.white),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 10),
+                scope.buildModeSwitcherBar(compact: true),
+              ],
+            ),
           ),
         ),
-        const SizedBox(height: 16),
-        scope.buildModeSwitcherBar(),
-        const SizedBox(height: 16),
-        Row(
-          children: const [
-            Expanded(
-              child: _HiOSMetricCard(
-                title: 'Smart Scene',
-                value: 'Music picks',
-                icon: Icons.music_note_rounded,
-                tint: Color(0xFFFFB949),
-              ),
+        Expanded(
+          child: scope.buildLoadingOrContent(
+            darkOnLight: true,
+            content: _WorkspacePager(
+              mode: LauncherMode.hios,
+              scope: scope,
+              darkOnLight: true,
             ),
-            SizedBox(width: 12),
-            Expanded(
-              child: _HiOSMetricCard(
-                title: 'Discovery',
-                value: 'New themes',
-                icon: Icons.palette_rounded,
-                tint: Color(0xFF7AEBB4),
-              ),
-            ),
-          ],
-        ),
-        const SizedBox(height: 16),
-        Container(
-          padding: const EdgeInsets.all(18),
-          decoration: BoxDecoration(
-            color: Colors.white,
-            borderRadius: BorderRadius.circular(28),
           ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              const Row(
-                children: [
-                  Icon(Icons.view_carousel_rounded, color: Color(0xFF0E172C)),
-                  SizedBox(width: 8),
-                  Text(
-                    'Zero Screen',
-                    style: TextStyle(
-                      color: Color(0xFF0E172C),
-                      fontWeight: FontWeight.w800,
+        ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+            decoration: BoxDecoration(
+              color: const Color(0xFFEEF4FF),
+              borderRadius: BorderRadius.circular(8),
+            ),
+            child: Row(
+              children: [
+                for (final app in scope.dockApps)
+                  Expanded(
+                    child: Center(
+                      child: _IconButtonTile(
+                        app: app,
+                        size: 52 * scope.settings.iconScale,
+                        onTap: () => scope.launchApp(app.packageName),
+                        onLongPress: () => scope.openAppActions(app),
+                      ),
                     ),
                   ),
-                ],
-              ),
-              const SizedBox(height: 12),
-              Wrap(
-                spacing: 10,
-                runSpacing: 10,
-                children: const [
-                  _HiOSTag(label: 'Trending news'),
-                  _HiOSTag(label: 'Popular games'),
-                  _HiOSTag(label: 'Top wallpapers'),
-                  _HiOSTag(label: 'One-tap cleanup'),
-                ],
-              ),
-            ],
-          ),
-        ),
-        const SizedBox(height: 20),
-        const _SectionLabel('Recommended apps', darkOnLight: true),
-        const SizedBox(height: 12),
-        scope.buildLoadingOrContent(
-          content: GridView.builder(
-            shrinkWrap: true,
-            physics: const NeverScrollableScrollPhysics(),
-            itemCount: scope.homeApps.length,
-            gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-              crossAxisCount: 4,
-              mainAxisSpacing: 18,
-              crossAxisSpacing: 10,
-              childAspectRatio: 0.78,
+              ],
             ),
-            itemBuilder: (context, index) {
-              final app = scope.homeApps[index];
-              return _AppTile(
-                app: app,
-                iconSize: 60 * scope.settings.iconScale,
-                labelSize: 10.5 * scope.settings.labelScale,
-                showLabel: scope.settings.showLabels,
-                darkLabels: true,
-                onTap: () => scope.launchApp(app.packageName),
-                onLongPress: () => scope.openAppActions(app),
-              );
-            },
-          ),
-          darkOnLight: true,
-        ),
-        if (scope.hiosSuggestions.isNotEmpty) ...[
-          const SizedBox(height: 18),
-          const _SectionLabel('Try next', darkOnLight: true),
-          const SizedBox(height: 12),
-          for (final app in scope.hiosSuggestions)
-            Padding(
-              padding: const EdgeInsets.only(bottom: 10),
-              child: _HiOSSuggestionTile(
-                app: app,
-                onTap: () => scope.launchApp(app.packageName),
-                onLongPress: () => scope.openAppActions(app),
-              ),
-            ),
-        ],
-        const SizedBox(height: 18),
-        Container(
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-          decoration: BoxDecoration(
-            color: const Color(0xFFEEF4FF),
-            borderRadius: BorderRadius.circular(26),
-          ),
-          child: Row(
-            children: [
-              for (final app in scope.dockApps)
-                Expanded(
-                  child: Center(
-                    child: _IconButtonTile(
-                      app: app,
-                      size: 54 * scope.settings.iconScale,
-                      onTap: () => scope.launchApp(app.packageName),
-                      onLongPress: () => scope.openAppActions(app),
-                    ),
-                  ),
-                ),
-            ],
           ),
         ),
       ],
@@ -2246,6 +3326,7 @@ class HiOSLauncherEngine extends LauncherEngine {
 class LauncherSettings {
   const LauncherSettings({
     required this.mode,
+    required this.wallpaper,
     required this.homeColumns,
     required this.drawerColumns,
     required this.iconScale,
@@ -2255,6 +3336,7 @@ class LauncherSettings {
   });
 
   final LauncherMode mode;
+  final WallpaperStyle wallpaper;
   final int homeColumns;
   final int drawerColumns;
   final double iconScale;
@@ -2265,6 +3347,7 @@ class LauncherSettings {
   factory LauncherSettings.defaults() {
     return const LauncherSettings(
       mode: LauncherMode.nebula,
+      wallpaper: WallpaperStyle.system,
       homeColumns: 4,
       drawerColumns: 4,
       iconScale: 1,
@@ -2278,9 +3361,15 @@ class LauncherSettings {
     final modeName = prefs.getString(_PrefsKeys.launcherMode);
     final mode =
         LauncherMode.values.where((m) => m.name == modeName).firstOrNull;
+    final wallpaperName = prefs.getString(_PrefsKeys.wallpaperStyle);
+    final wallpaper =
+        WallpaperStyle.values
+            .where((style) => style.name == wallpaperName)
+            .firstOrNull;
 
     return LauncherSettings(
       mode: mode ?? LauncherMode.nebula,
+      wallpaper: wallpaper ?? WallpaperStyle.system,
       homeColumns: prefs.getInt(_PrefsKeys.homeColumns) ?? 4,
       drawerColumns: prefs.getInt(_PrefsKeys.drawerColumns) ?? 4,
       iconScale: prefs.getDouble(_PrefsKeys.iconScale) ?? 1,
@@ -2292,6 +3381,7 @@ class LauncherSettings {
 
   LauncherSettings copyWith({
     LauncherMode? mode,
+    WallpaperStyle? wallpaper,
     int? homeColumns,
     int? drawerColumns,
     double? iconScale,
@@ -2301,6 +3391,7 @@ class LauncherSettings {
   }) {
     return LauncherSettings(
       mode: mode ?? this.mode,
+      wallpaper: wallpaper ?? this.wallpaper,
       homeColumns: homeColumns ?? this.homeColumns,
       drawerColumns: drawerColumns ?? this.drawerColumns,
       iconScale: iconScale ?? this.iconScale,
@@ -2314,10 +3405,14 @@ class LauncherSettings {
 abstract final class _PrefsKeys {
   static const pinnedApps = 'launcher_pinned_apps';
   static const launcherMode = 'launcher_mode';
+  static const wallpaperStyle = 'launcher_wallpaper_style';
   static const homeColumns = 'launcher_home_columns';
   static const drawerColumns = 'launcher_drawer_columns';
   static const iconScale = 'launcher_icon_scale';
   static const labelScale = 'launcher_label_scale';
   static const showLabels = 'launcher_show_labels';
   static const compactDrawer = 'launcher_compact_drawer';
+
+  static String workspaceFor(LauncherMode mode) =>
+      'launcher_workspace_${mode.name}';
 }
