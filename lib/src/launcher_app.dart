@@ -417,11 +417,35 @@ class _LauncherHomePageState extends State<LauncherHomePage>
       pages.add(LauncherPageLayout.empty());
     }
 
+    // Find the source slot of the dragged app before clearing it
+    int? srcPage, srcSlot;
+    outer:
+    for (var pi = 0; pi < pages.length; pi++) {
+      for (var si = 0; si < pages[pi].packages.length; si++) {
+        if (pages[pi].packages[si] == packageName) {
+          srcPage = pi;
+          srcSlot = si;
+          break outer;
+        }
+      }
+    }
+
+    // Capture the app currently sitting at the drop target (to swap)
+    pages[pageIndex].ensureSlot(slotIndex);
+    final displaced = pages[pageIndex].packages[slotIndex];
+
+    // Clear the dragged app from all pages
     for (final page in pages) {
       page.removePackage(packageName);
     }
 
-    pages[pageIndex].ensureSlot(slotIndex);
+    // If the target slot had a different app and we know the source, swap it back
+    if (displaced != null && displaced != packageName && srcPage != null && srcSlot != null) {
+      pages[srcPage].ensureSlot(srcSlot);
+      pages[srcPage].packages[srcSlot] = displaced;
+    }
+
+    // Place the dragged app at the drop target
     pages[pageIndex].packages[slotIndex] = packageName;
 
     setState(() {
@@ -2187,6 +2211,17 @@ class _AppIconState extends State<_AppIcon> {
     }
   }
 
+  @override
+  void didUpdateWidget(_AppIcon oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.packageName != widget.packageName) {
+      _icon = _iconCache[widget.packageName];
+      if (_icon == null) {
+        unawaited(_loadIcon());
+      }
+    }
+  }
+
   Future<void> _loadIcon() async {
     try {
       final info = await InstalledApps.getAppInfo(widget.packageName, null);
@@ -2337,33 +2372,59 @@ class _WorkspacePager extends StatelessWidget {
     return Column(
       children: [
         Expanded(
-          child: PageView.builder(
-            controller: scope.pageController,
-            onPageChanged: scope.onPageChanged,
-            itemCount: totalPages,
-            itemBuilder: (context, index) {
-              if (index == 0) {
-                return _AssistantPage(
-                  mode: mode,
-                  scope: scope,
-                  darkOnLight: darkOnLight,
-                );
-              }
-              if (index == totalPages - 1) {
-                return _WorkspaceEndPage(
-                  mode: mode,
-                  scope: scope,
-                  darkOnLight: darkOnLight,
-                );
-              }
+          child: Stack(
+            children: [
+              PageView.builder(
+                controller: scope.pageController,
+                onPageChanged: scope.onPageChanged,
+                itemCount: totalPages,
+                itemBuilder: (context, index) {
+                  if (index == 0) {
+                    return _AssistantPage(
+                      mode: mode,
+                      scope: scope,
+                      darkOnLight: darkOnLight,
+                    );
+                  }
+                  if (index == totalPages - 1) {
+                    return _WorkspaceEndPage(
+                      mode: mode,
+                      scope: scope,
+                      darkOnLight: darkOnLight,
+                    );
+                  }
 
-              return _WorkspaceGridPage(
-                mode: mode,
-                scope: scope,
-                pageIndex: index - 1,
-                darkOnLight: darkOnLight,
-              );
-            },
+                  return _WorkspaceGridPage(
+                    mode: mode,
+                    scope: scope,
+                    pageIndex: index - 1,
+                    darkOnLight: darkOnLight,
+                  );
+                },
+              ),
+              Positioned(
+                left: 0,
+                top: 0,
+                bottom: 0,
+                width: 64,
+                child: _EdgeScrollZone(
+                  direction: -1,
+                  pageController: scope.pageController,
+                  totalPages: totalPages,
+                ),
+              ),
+              Positioned(
+                right: 0,
+                top: 0,
+                bottom: 0,
+                width: 64,
+                child: _EdgeScrollZone(
+                  direction: 1,
+                  pageController: scope.pageController,
+                  totalPages: totalPages,
+                ),
+              ),
+            ],
           ),
         ),
         _PageDots(
@@ -2372,6 +2433,109 @@ class _WorkspacePager extends StatelessWidget {
           darkOnLight: darkOnLight,
         ),
       ],
+    );
+  }
+}
+
+class _EdgeScrollZone extends StatefulWidget {
+  const _EdgeScrollZone({
+    required this.direction,
+    required this.pageController,
+    required this.totalPages,
+  });
+
+  /// -1 for left (prev page), +1 for right (next page).
+  final int direction;
+  final PageController pageController;
+  final int totalPages;
+
+  @override
+  State<_EdgeScrollZone> createState() => _EdgeScrollZoneState();
+}
+
+class _EdgeScrollZoneState extends State<_EdgeScrollZone> {
+  Timer? _timer;
+  bool _hovering = false;
+
+  @override
+  void dispose() {
+    _timer?.cancel();
+    super.dispose();
+  }
+
+  void _navigate() {
+    final current = widget.pageController.page?.round() ?? 0;
+    final next = (current + widget.direction).clamp(0, widget.totalPages - 1);
+    if (next != current) {
+      widget.pageController.animateToPage(
+        next,
+        duration: const Duration(milliseconds: 300),
+        curve: Curves.easeInOut,
+      );
+    }
+  }
+
+  void _scheduleScroll() {
+    _timer?.cancel();
+    _timer = Timer(const Duration(milliseconds: 600), () {
+      _timer = null;
+      if (!mounted || !_hovering) return;
+      _navigate();
+      _scheduleScroll();
+    });
+  }
+
+  void _onEnter() {
+    _hovering = true;
+    if (_timer == null) _scheduleScroll();
+  }
+
+  void _onLeave() {
+    _hovering = false;
+    _timer?.cancel();
+    _timer = null;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return DragTarget<LauncherDragPayload>(
+      onWillAcceptWithDetails: (_) {
+        _onEnter();
+        return false;
+      },
+      onLeave: (_) => _onLeave(),
+      builder: (context, candidates, rejected) {
+        final active = candidates.isNotEmpty || rejected.isNotEmpty;
+        return AnimatedOpacity(
+          opacity: active ? 1.0 : 0.0,
+          duration: const Duration(milliseconds: 200),
+          child: Container(
+            decoration: BoxDecoration(
+              gradient: LinearGradient(
+                begin: widget.direction < 0
+                    ? Alignment.centerLeft
+                    : Alignment.centerRight,
+                end: widget.direction < 0
+                    ? Alignment.centerRight
+                    : Alignment.centerLeft,
+                colors: [
+                  Colors.white.withValues(alpha: 0.18),
+                  Colors.transparent,
+                ],
+              ),
+            ),
+            child: Center(
+              child: Icon(
+                widget.direction < 0
+                    ? Icons.chevron_left_rounded
+                    : Icons.chevron_right_rounded,
+                color: Colors.white.withValues(alpha: 0.75),
+                size: 30,
+              ),
+            ),
+          ),
+        );
+      },
     );
   }
 }
@@ -2447,6 +2611,7 @@ class _WorkspaceGridPage extends StatelessWidget {
                         : scope.appByPackage[packageName];
 
                 return _WorkspaceSlot(
+                  key: ValueKey('p${pageIndex}_s${slotIndex}_${packageName ?? ''}'),
                   app: app,
                   mode: mode,
                   pageIndex: pageIndex,
@@ -2470,6 +2635,7 @@ class _WorkspaceGridPage extends StatelessWidget {
 
 class _WorkspaceSlot extends StatelessWidget {
   const _WorkspaceSlot({
+    super.key,
     required this.app,
     required this.mode,
     required this.pageIndex,
